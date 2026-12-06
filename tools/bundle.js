@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ORDER = ['Config.gs', 'Data.gs', 'Auth.gs', 'Password.gs', 'Users.gs', 'Inventory.gs',
-               'Catalog.gs', 'Places.gs', 'Photos.gs', 'Snapshot.gs', 'Import.gs',
+               'Catalog.gs', 'Places.gs', 'Photos.gs', 'Snapshot.gs', 'Access.gs', 'Import.gs',
                'Setup.gs', 'Api.gs'];
 
 const root = path.join(__dirname, '..');

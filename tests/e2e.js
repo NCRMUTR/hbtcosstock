@@ -1507,6 +1507,118 @@ const firstBalance = page =>
     await ctx.close();
   }
 
+  sec('ที่เก็บที่ล็อกไว้ และสิทธิ์ High User');
+  {
+    const places = await placesApi();
+    const room = places.find(p => !p.ParentID && places.some(c => c.ParentID === p.PlaceID && c.Name === 'ตู้เก็บของใช้'));
+    const cab2 = places.find(p => p.Name === 'ตู้เก็บของใช้');
+    ok(!!room && !!cab2, 'พบตู้ที่จะล็อกในข้อมูลตัวอย่าง');
+    const adminLotsBefore = (await apiCall('snapshot', {}, SESS.admin.session)).lots.rows.length;
+
+    // ── admin ตั้งกฎจากหน้าต่างแก้ไขที่เก็บ ─────────────────────────────────
+    const ad = await openAs(browser, 'admin');
+    ok((await ad.locator('#role-line').textContent()).includes('ผู้ดูแลระบบ'), 'admin เห็นระดับของตัวเอง');
+    await ad.evaluate(() => { location.hash = '#/map'; });
+    await ad.waitForSelector(`.room-card[data-go="${room.PlaceID}"]`);
+    await ad.click(`.room-card[data-go="${room.PlaceID}"]`);
+    await ad.waitForSelector(`[data-pick="${cab2.PlaceID}"]`);
+    await ad.click(`[data-pick="${cab2.PlaceID}"]`);
+    await ad.click(`.side-card [data-go="${cab2.PlaceID}"]`);
+    await ad.waitForSelector('[data-act="edit-place"]');
+    await ad.click('[data-act="edit-place"]');
+    await ad.waitForSelector('#pl-access');
+    const opts = await ad.$$eval('#pl-access option', os => os.map(o => o.value));
+    ok(JSON.stringify(opts) === JSON.stringify(['', 'staff', 'high_user', 'admin']),
+       'ตัวเลือก "ใครเห็นที่เก็บนี้" มีทุกคน / staff / high_user / admin', JSON.stringify(opts));
+    await ad.selectOption('#pl-access', 'high_user');
+    await ad.click('#pl-ok');
+    await ad.waitForSelector('.toast.is-ok', { timeout: 20000 });
+    const after = (await placesApi()).find(p => p.PlaceID === cab2.PlaceID);
+    ok(after.MinRole === 'high_user', 'บันทึกกฎลงหลังบ้านแล้ว', after.MinRole);
+    await ad.waitForSelector('.view-head .tag-lock');
+    ok((await ad.locator('.view-head .tag-lock').textContent()).includes('High User'), 'admin เห็นป้ายแม่กุญแจบนหน้าที่เก็บ');
+    await ad.screenshot({ path: SHOTS + '/40-access-admin.png' });
+
+    // ── staff: ตู้หายไปทั้งหมด ไม่ใช่ขึ้นว่าล็อก ────────────────────────────
+    const st = await openAs(browser, 'staff');
+    ok((await st.locator('#role-line').textContent()).trim() === '', 'staff ไม่เห็นระดับของตัวเอง');
+    await st.evaluate(() => { location.hash = '#/map'; });
+    await st.waitForSelector(`.room-card[data-go="${room.PlaceID}"]`);
+    await st.click(`.room-card[data-go="${room.PlaceID}"]`);
+    await st.waitForSelector('.kid-list');
+    ok(await st.locator(`[data-pick="${cab2.PlaceID}"], [data-zone="${cab2.PlaceID}"]`).count() === 0,
+       'staff ไม่เห็นตู้ที่ล็อกทั้งในรายการและบนรูป');
+    ok(!(await st.locator('#map-body').textContent()).includes('ตู้เก็บของใช้'), 'ชื่อตู้ที่ล็อกไม่โผล่ที่ไหนเลย');
+    ok(await st.locator('.tag-lock').count() === 0, 'staff ไม่เห็นป้ายแม่กุญแจ');
+    await st.click('[data-act="edit-place"]');
+    await st.waitForSelector('#pl-form');
+    ok(await st.locator('#pl-access').count() === 0, 'staff ไม่เห็นตัวเลือกกฎในหน้าต่างแก้ไขที่เก็บ');
+    await closeDialogs(st);
+    const staffLots = (await apiCall('snapshot', {}, SESS.staff.session)).lots.rows.length;
+    ok(staffLots < adminLotsBefore, 'ล็อตในตู้ที่ล็อกหายจากข้อมูลของ staff', staffLots + ' / ' + adminLotsBefore);
+    await st.screenshot({ path: SHOTS + '/41-access-staff.png' });
+    await st.context().close();
+
+    // ── high_user: เห็นตู้ แต่ไม่รู้ระดับตัวเอง และตั้งกฎไม่ได้ ───────────────
+    const hi = await openAs(browser, 'high');
+    ok((await hi.locator('#role-line').textContent()).trim() === '', 'high_user ไม่เห็นระดับของตัวเอง');
+    ok(await hi.evaluate(() => !localStorage.getItem('hbt.user').includes('high_user')), 'ข้อมูลผู้ใช้ในเครื่องไม่มีคำว่า high_user');
+    await hi.evaluate(() => { location.hash = '#/map'; });
+    await hi.waitForSelector(`.room-card[data-go="${room.PlaceID}"]`);
+    await hi.click(`.room-card[data-go="${room.PlaceID}"]`);
+    await hi.waitForSelector(`[data-pick="${cab2.PlaceID}"]`);
+    ok(true, 'high_user เห็นตู้ที่ล็อกให้ high_user');
+    ok(await hi.locator('.tag-lock').count() === 0, 'high_user ไม่เห็นป้ายแม่กุญแจ (ไม่รู้ว่าที่นี่ถูกล็อก)');
+    ok(await hi.locator('[data-nav="users"], #rail-nav [data-page="users"]').count() === 0, 'high_user ไม่มีเมนูผู้ใช้ระบบ');
+    await hi.context().close();
+
+    // ── เครื่องเดียวกัน: admin ออก แล้ว staff เข้า ต้องไม่เห็นข้อมูลที่ค้างในเครื่อง ──
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, locale: 'th-TH' });
+      const pg = await ctx.newPage();
+      pg.on('pageerror', e => errors.push('[pageerror] ' + e.message));
+      await pg.goto(BASE);
+      await pg.evaluate(s => { localStorage.setItem('hbt.session', s.session); localStorage.setItem('hbt.user', JSON.stringify(s.user)); }, SESS.admin);
+      await pg.goto(BASE + '#/map');
+      await pg.reload();
+      await pg.waitForSelector(`.room-card[data-go="${room.PlaceID}"]`);
+      ok(await pg.evaluate(() => new Promise(r => {
+        const q = indexedDB.open('hbt-stock'); q.onsuccess = () => {
+          const g = q.result.transaction('kv').objectStore('kv').get('snapshot'); g.onsuccess = () => r(!!g.result);
+        }; q.onerror = () => r(false);
+      })), 'admin มีข้อมูลเก็บไว้ในเครื่องแล้ว');
+      // สลับบัญชีโดยไม่ผ่านปุ่มออกจากระบบ (กรณีแย่สุด: ข้อมูลของ admin ยังค้างในเครื่อง)
+      await pg.evaluate(s => { localStorage.setItem('hbt.session', s.session); localStorage.setItem('hbt.user', JSON.stringify(s.user)); }, SESS.staff);
+      await pg.reload();
+      await pg.waitForSelector(`.room-card[data-go="${room.PlaceID}"]`);
+      await pg.click(`.room-card[data-go="${room.PlaceID}"]`);
+      await pg.waitForSelector('.kid-list');
+      ok(await pg.locator(`[data-pick="${cab2.PlaceID}"]`).count() === 0,
+         'คนถัดไปบนเครื่องเดียวกันไม่เห็นข้อมูลของ admin ที่ค้างในเครื่อง');
+      await ctx.close();
+    }
+
+    // ── admin ยกเลิกกฎ แล้ว staff เห็นอีกครั้ง ─────────────────────────────
+    await ad.click('[data-act="edit-place"]');
+    await ad.waitForSelector('#pl-access');
+    ok(await ad.$eval('#pl-access', s => s.value) === 'high_user', 'หน้าต่างแก้ไขแสดงกฎที่ตั้งไว้');
+    await ad.selectOption('#pl-access', '');
+    await ad.click('#pl-ok');
+    await ad.waitForSelector('.toast.is-ok', { timeout: 20000 });
+    ok(!(await placesApi()).find(p => p.PlaceID === cab2.PlaceID).MinRole, 'ยกเลิกกฎแล้ว');
+    ok((await apiCall('snapshot', {}, SESS.staff.session)).lots.rows.length === adminLotsBefore, 'staff เห็นล็อตครบอีกครั้ง');
+
+    // ── หน้าผู้ใช้: ตั้ง High User ได้เฉพาะบัญชี Google ──────────────────────
+    await ad.evaluate(() => { location.hash = '#/users'; });
+    await ad.waitForSelector('#u-list select[data-role-sel]');
+    const gOpts = await ad.$$eval('#u-list select[data-kind="GOOGLE"][data-role-sel]', ss => ss[0] ? [...ss[0].options].map(o => o.value) : []);
+    const pOpts = await ad.$$eval('#u-list select[data-kind="PASSWORD"][data-role-sel]', ss => ss[0] ? [...ss[0].options].map(o => o.value) : []);
+    ok(gOpts.includes('high_user'), 'บัญชี Google ตั้งเป็น High User ได้', JSON.stringify(gOpts));
+    ok(pOpts.length > 0 && !pOpts.includes('high_user'), 'บัญชีรหัสผ่านไม่มีตัวเลือก High User', JSON.stringify(pOpts));
+    ok(await ad.$eval('#u-list select[data-id="high.c@rmutr.ac.th"]', s => s.value) === 'high_user', 'รายชื่อแสดงระดับ High User ให้ admin');
+    await ad.context().close();
+  }
+
   await browser.close();
   console.log(`\n${pass} ผ่าน / ${fail} ไม่ผ่าน`);
   const real = errors.filter(e => !/net::ERR_FAILED|Failed to load resource/.test(e));

@@ -33,7 +33,8 @@ export function getUser()    { return user; }
 export function hasSession() { return !!session; }
 export function isAdmin()    { return !!user && user.role === 'admin'; }
 export function can(minRole) {
-  const order = ['admin', 'staff', 'viewer'];
+  // high_user ไม่เคยถูกส่งมาถึงหน้าเว็บของเจ้าตัว (หลังบ้านส่งเป็น staff) ใส่ไว้ให้ลำดับครบเท่านั้น
+  const order = ['admin', 'high_user', 'staff', 'viewer'];
   if (!user) return false;
   return order.indexOf(user.role) <= order.indexOf(minRole);
 }
@@ -161,6 +162,7 @@ export const api = {
   setShelfState: (lotIds, state)    => call('lot.setShelfState', { lotIds, state }),
   placeSave:     (p)                => call('place.save', p),
   placeDelete:   (placeId)          => call('place.delete', { placeId }),
+  placeSetAccess:(placeId, minRole) => call('place.setAccess', { placeId, minRole }),
   lotMove:       (lotIds, toPlaceId, notes) => call('lot.move', { lotIds, toPlaceId, notes }),
 
   photoUpload:   (p)                => call('photo.upload', p),

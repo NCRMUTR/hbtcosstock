@@ -127,7 +127,7 @@ function makeSessionFor_(user) {
       username: kind === 'PASSWORD' ? id : '',
       kind:     kind,
       name:     name,
-      role:     role
+      role:     clientRole_(role)     // high_user ไม่รู้ระดับตัวเอง — เห็นเป็น staff
     },
     expiresAt: exp
   };
@@ -250,6 +250,11 @@ function dropUsersCache_() {
   try { CacheService.getScriptCache().remove(USERS_CACHE_KEY); } catch (e) {}
 }
 
+/** context ที่ส่งกลับไปให้หน้าเว็บของเจ้าของเอง — ซ่อนระดับ high_user */
+function publicUser_(ctx) {
+  return { kind: ctx.kind, email: ctx.email, username: ctx.username, name: ctx.name, role: clientRole_(ctx.role) };
+}
+
 /** หาแถวผู้ใช้จาก context — รองรับทั้งบัญชี Google และบัญชีรหัสผ่าน */
 function findUserByAny_(ctx) {
   return ctx.kind === 'PASSWORD' ? findUserByUsername_(ctx.username) : findUser_(ctx.email);
@@ -260,7 +265,7 @@ function findUserByAny_(ctx) {
 //  ตรวจสิทธิ์
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** สิทธิ์ขั้นต่ำที่ต้องมี — admin > staff > viewer */
+/** สิทธิ์ขั้นต่ำที่ต้องมี — admin > high_user > staff > viewer */
 function requireRole_(ctx, minRole) {
   var have = ROLES.indexOf(String(ctx.role).toLowerCase());
   var need = ROLES.indexOf(minRole);

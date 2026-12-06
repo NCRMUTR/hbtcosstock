@@ -24,8 +24,12 @@ var ALLOWED_DOMAIN = 'rmutr.ac.th';
 /** อายุ session token (ชั่วโมง) — หมดอายุแล้วหน้าเว็บจะขอ token ใหม่เองเงียบ ๆ */
 var SESSION_TTL_HOURS = 8;
 
-/** สิทธิ์ที่มีในระบบ (เรียงจากสูงไปต่ำ) */
-var ROLES = ['admin', 'staff', 'viewer'];
+/**
+ * สิทธิ์ที่มีในระบบ (เรียงจากสูงไปต่ำ)
+ *   high_user ทำได้เท่า staff ทุกอย่าง ต่างกันแค่มองเห็นที่เก็บที่ admin ล็อกไว้ให้ high_user ขึ้นไป
+ *   (ดู Access.gs) — ผู้ใช้เองไม่รู้ว่าตัวเองเป็น high_user หน้าเว็บเห็นเป็น staff
+ */
+var ROLES = ['admin', 'high_user', 'staff', 'viewer'];
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  2. ชื่อชีต
@@ -129,7 +133,7 @@ var SCHEMA = {
   USERS: [
     'Email',           // บัญชี Google — บัญชีรหัสผ่านเว้นว่าง
     'Name',
-    'Role',            // admin | staff | viewer
+    'Role',            // admin | high_user | staff | viewer
     'Status',          // ACTIVE | DISABLED
     'Notes',
     'AddedBy', 'AddedAt',
@@ -155,7 +159,8 @@ var SCHEMA = {
     'Sort',
     'Notes',
     'Status',          // ACTIVE | DELETED
-    'CreatedBy', 'CreatedAt', 'UpdatedBy', 'UpdatedAt'
+    'CreatedBy', 'CreatedAt', 'UpdatedBy', 'UpdatedAt',
+    'MinRole'          // ว่าง = ทุกคนเห็น · staff | high_user | admin = ต้องมีสิทธิ์อย่างน้อยเท่านี้ถึงจะเห็น (Access.gs)
   ],
 
   /** รูปภาพที่เก็บใน Google Drive — แถวนี้เก็บแค่รหัสไฟล์ */

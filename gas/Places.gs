@@ -64,13 +64,17 @@ function parsePlaceColor_(v) {
   return t.toLowerCase();
 }
 
-/** ชื่อที่เก็บห้ามซ้ำกันภายใต้พ่อเดียวกัน (กันสับสนเวลามองหาของ) */
-function assertPlaceNameFree_(places, parentId, name, exceptId) {
+/** ชื่อที่เก็บห้ามซ้ำกันภายใต้พ่อเดียวกัน (กันสับสนเวลามองหาของ)
+ *  ชนกับที่เก็บที่ผู้ใช้มองไม่เห็น → ไม่บอกชื่อหรือว่า "มีอยู่แล้ว" ให้ตั้งชื่ออื่นเฉย ๆ */
+function assertPlaceNameFree_(places, parentId, name, exceptId, scope) {
   var key = String(name).toLowerCase();
   places.forEach(function (p) {
     if (exceptId && String(p.PlaceID) === String(exceptId)) return;
     if (String(p.ParentID || '') !== String(parentId || '')) return;
     if (String(p.Name).toLowerCase() === key) {
+      if (scope && placeHidden_(scope, p.PlaceID)) {
+        throw new AppError('ใช้ชื่อ "' + name + '" ตรงนี้ไม่ได้ — กรุณาตั้งชื่ออื่น', 'DUPLICATE_PLACE');
+      }
       throw new AppError('มีที่เก็บชื่อ "' + name + '" อยู่แล้วในระดับเดียวกัน', 'DUPLICATE_PLACE');
     }
   });
@@ -89,12 +93,13 @@ function placeSave_(p, ctx) {
     var byId = {};
     places.forEach(function (x) { byId[String(x.PlaceID)] = x; });
 
+    var scope = accessScope_(ctx, places);
     var cur = id ? byId[id] : null;
-    if (id && !cur) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
+    if (id && (!cur || placeHidden_(scope, id))) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
 
     var parentId = p.parentId !== undefined ? s_(p.parentId, 20) : (cur ? String(cur.ParentID || '') : '');
     var parent   = parentId ? byId[parentId] : null;
-    if (parentId && !parent) throw new AppError('ไม่พบที่เก็บแม่ ' + parentId, 'NOT_FOUND');
+    if (parentId && (!parent || placeHidden_(scope, parentId))) throw new AppError('ไม่พบที่เก็บแม่ ' + parentId, 'NOT_FOUND');
 
     var name = p.name !== undefined ? s_(p.name, 80) : (cur ? String(cur.Name) : '');
     if (!name) throw new AppError('กรุณากรอกชื่อที่เก็บ', 'NO_NAME');
@@ -121,7 +126,7 @@ function placeSave_(p, ctx) {
       });
     }
 
-    assertPlaceNameFree_(places, parentId, name, cur ? cur.PlaceID : null);
+    assertPlaceNameFree_(places, parentId, name, cur ? cur.PlaceID : null, scope);
 
     var now = new Date();
     var row = {
@@ -171,13 +176,19 @@ function placeDelete_(p, ctx) {
 
   return withLock_(function () {
     var places = activePlaces_();
+    var scope = accessScope_(ctx, places);
     var cur = places.filter(function (x) { return String(x.PlaceID) === id; })[0];
-    if (!cur) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
+    if (!cur || placeHidden_(scope, id)) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
 
     var kids = places.filter(function (x) { return String(x.ParentID) === id; });
+    // บอกจำนวนและชื่อเฉพาะที่ผู้ใช้เห็นได้ — ที่เก็บข้างในที่ล็อกไว้ห้ามหลุดชื่อออกมาทางข้อความนี้
+    var seen = kids.filter(function (x) { return !placeHidden_(scope, x.PlaceID); });
+    if (seen.length) {
+      throw new AppError('"' + cur.Name + '" ยังมีที่เก็บข้างใน ' + seen.length +
+        ' แห่ง (เช่น ' + seen[0].Name + ') — ลบหรือย้ายออกก่อน', 'NOT_EMPTY');
+    }
     if (kids.length) {
-      throw new AppError('"' + cur.Name + '" ยังมีที่เก็บข้างใน ' + kids.length +
-        ' แห่ง (เช่น ' + kids[0].Name + ') — ลบหรือย้ายออกก่อน', 'NOT_EMPTY');
+      throw new AppError('ลบ "' + cur.Name + '" ไม่ได้ในตอนนี้ — กรุณาติดต่อผู้ดูแลระบบ', 'NOT_EMPTY');
     }
 
     var held = readTable_('LOTS').filter(function (l) {
@@ -248,8 +259,9 @@ function lotMove_(p, ctx) {
 
   return withLock_(function () {
     var places = activePlaces_();
+    var scope = accessScope_(ctx, places);
     var dest = places.filter(function (x) { return String(x.PlaceID) === toPlaceId; })[0];
-    if (!dest) throw new AppError('ไม่พบที่เก็บปลายทาง ' + toPlaceId, 'NOT_FOUND');
+    if (!dest || placeHidden_(scope, toPlaceId)) throw new AppError('ไม่พบที่เก็บปลายทาง ' + toPlaceId, 'NOT_FOUND');
 
     var lots = readTable_('LOTS');
     var byId = {};
@@ -265,7 +277,7 @@ function lotMove_(p, ctx) {
 
     ids.forEach(function (raw) {
       var lot = byId[raw.toLowerCase()];
-      if (!lot) { skipped++; return; }
+      if (!lot || lotHidden_(scope, lot)) { skipped++; return; }   // มองไม่เห็น = เหมือนไม่มี
       var fromId = String(lot.PlaceID || '');
       if (fromId === toPlaceId) { skipped++; return; }   // อยู่ที่นั่นอยู่แล้ว
 

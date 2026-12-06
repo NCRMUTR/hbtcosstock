@@ -16,7 +16,7 @@ import {
   $, esc, toast, run, withBusy, fmtNum, fmtDays, icon, PLACE_KIND_TH, confirmBox
 } from '../ui.js';
 import { photoImg } from '../photo.js';
-import { placeDialog, photosDialog, moveDialog, txnDialog, ZONE_COLORS } from '../dialogs.js';
+import { placeDialog, photosDialog, moveDialog, txnDialog, ZONE_COLORS, accessTag } from '../dialogs.js';
 import { openLotDetail } from '../detail.js';
 import { openItemForm } from '../form.js';
 import { canTxn } from '../kinds.js';
@@ -182,7 +182,7 @@ function drawRoot() {
       return `<button class="room-card" data-go="${esc(p.id)}">
         <span class="room-photo">${cov ? photoImg(cov, 640, { noRatio: true }) : icon.map}</span>
         <span class="room-body"><span class="muted">${esc(PLACE_KIND_TH[p.kind] || p.kind)}</span>
-          <b>${esc(p.name)}</b>
+          <b>${esc(p.name)}</b> ${accessTag(p.id)}
           <span class="muted">${p.deep} ล็อต${p.children.length ? ' · ' + p.children.length + ' ที่เก็บข้างใน' : ''}</span></span>
       </button>`;
     }).join('')}</div>`
@@ -263,7 +263,7 @@ function drawPlace(p) {
     <div class="view-head">
       <div class="eyebrow">${esc(PLACE_KIND_TH[p.kind] || p.kind)}</div>
       <h1>${esc(p.name)}</h1>
-      <p>${p.deep} ล็อต${p.notes ? ' · ' + esc(p.notes) : ''}</p>
+      <p>${p.deep} ล็อต${p.notes ? ' · ' + esc(p.notes) : ''} ${accessTag(p.id)}</p>
     </div>
     <div class="head-acts">
       ${staff() ? `
@@ -324,7 +324,7 @@ function sideHtml(p, kids) {
       <div class="kid-list">${kids.map((c, i) => `
         <button class="kid" data-pick="${esc(c.id)}">
           <span class="dot" style="--c:${esc(zoneColor(c, i))}"></span>
-          <span class="kid-name">${esc(c.name)}${c.zone ? '' : ' <small class="muted">(ไม่มีปุ่มบนรูป)</small>'}</span>
+          <span class="kid-name">${esc(c.name)}${c.zone ? '' : ' <small class="muted">(ไม่มีปุ่มบนรูป)</small>'} ${accessTag(c.id)}</span>
           <span class="kid-n">${c.deep}</span>
         </button>`).join('')}</div></div>` : ''}
     <div class="side-card"><div class="side-head"><b>วางอยู่ที่นี่โดยตรง</b><span class="muted">${direct.length}</span></div></div>

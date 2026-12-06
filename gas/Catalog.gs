@@ -141,6 +141,9 @@ function materialSave_(p, ctx) {
     var materials = readTable_('MATERIALS');
     var cur = id ? materials.filter(function (m) { return String(m.MaterialID) === id; })[0] : null;
     if (id && !cur) throw new AppError('ไม่พบสาร ' + id, 'NOT_FOUND');
+    var scope = accessScope_(ctx);
+    var hiddenMat = scope.hiddenCount ? hiddenMaterialIds_(scope, readTable_('LOTS')) : {};
+    if (cur && hiddenMat[id]) throw new AppError('ไม่พบสาร ' + id, 'NOT_FOUND');
 
     var f = materialFields_(p, cur);
     var inci  = f.INCIName  !== undefined ? f.INCIName  : s_(cur ? cur.INCIName : '');
@@ -151,6 +154,10 @@ function materialSave_(p, ctx) {
     }
 
     var dup = findMaterialByName_(materials, inci, trade, cur ? String(cur.MaterialID) : null);
+    if (dup && hiddenMat[String(dup.MaterialID)]) {
+      // ชื่อชนกับสารที่ผู้ใช้มองไม่เห็น — ห้ามบอกชื่อหรือรหัสของสารนั้น
+      throw new AppError('ใช้ชื่อนี้ไม่ได้ — กรุณาติดต่อผู้ดูแลระบบ', 'DUPLICATE_MATERIAL');
+    }
     if (dup) {
       var dupName = s_(dup.INCIName) || s_(dup.TradeName);
       var e = new AppError(
@@ -215,12 +222,16 @@ function lotFields_(p) {
 }
 
 /** รหัสเดิมบนขวดต้องไม่ซ้ำ เพราะใช้เป็นกุญแจตอนนำเข้า CSV และตอนค้นหา */
-function assertLegacyCodeFree_(lots, code, exceptId) {
+function assertLegacyCodeFree_(lots, code, exceptId, scope) {
   if (!code) return;
   var key = String(code).trim().toLowerCase();
   for (var i = 0; i < lots.length; i++) {
     if (exceptId && String(lots[i].LotID) === exceptId) continue;
     if (String(lots[i].LegacyCode || '').trim().toLowerCase() === key) {
+      // ชนกับล็อตที่ผู้ใช้มองไม่เห็น — ห้ามบอกรหัสล็อตนั้น
+      if (scope && lotHidden_(scope, lots[i])) {
+        throw new AppError('ใช้รหัสเดิม "' + code + '" ไม่ได้ — กรุณาตรวจรหัสบนขวดอีกครั้ง', 'DUPLICATE_CODE');
+      }
       throw new AppError('รหัสเดิมบนขวด "' + code + '" ถูกใช้กับล็อต ' + lots[i].LotID + ' แล้ว', 'DUPLICATE_CODE');
     }
   }
@@ -239,7 +250,9 @@ function lotSave_(p, ctx) {
   // สร้างสารใหม่พร้อมกันในคำสั่งเดียว (ทำนอก lock ของล็อต เพราะ materialSave_ ถือ lock เอง)
   var materialId = s_(p.materialId, 20);
   // ตรวจที่เก็บก่อนสร้างสาร — ถ้าไปเจอทีหลังใน lock สารใหม่จะถูกสร้างค้างไว้โดยไม่มีล็อต
-  if (!lotId && p.placeId && !activePlaces_().some(function (x) { return String(x.PlaceID) === s_(p.placeId, 20); })) {
+  var preScope = accessScope_(ctx);
+  if (!lotId && p.placeId && (placeHidden_(preScope, s_(p.placeId, 20)) ||
+      !activePlaces_().some(function (x) { return String(x.PlaceID) === s_(p.placeId, 20); }))) {
     throw new AppError('ไม่พบที่เก็บที่เลือก (อาจถูกลบไปแล้ว) — กดซิงก์ข้อมูลแล้วเลือกใหม่ ' +
                        'หรือเพิ่มที่เก็บที่หน้าแผนผังก่อน', 'NO_PLACE');
   }
@@ -254,6 +267,7 @@ function lotSave_(p, ctx) {
     if (lotId) {
       var cur = lots.filter(function (l) { return String(l.LotID) === lotId; })[0];
       if (!cur) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+      assertLotVisible_(accessScope_(ctx), cur, lotId);
 
       if (p.qty !== undefined) {
         throw new AppError(
@@ -269,7 +283,7 @@ function lotSave_(p, ctx) {
       }
 
       var patch = lotFields_(p);
-      if (patch.LegacyCode !== undefined) assertLegacyCodeFree_(lots, patch.LegacyCode, lotId);
+      if (patch.LegacyCode !== undefined) assertLegacyCodeFree_(lots, patch.LegacyCode, lotId, accessScope_(ctx));
       patch.UpdatedBy = ctx.email;
       patch.UpdatedAt = new Date();
       updateRowById_('LOTS', 'LotID', lotId, patch);
@@ -282,6 +296,7 @@ function lotSave_(p, ctx) {
     if (!materialId) throw new AppError('กรุณาเลือกสารที่จะรับเข้า', 'NO_MATERIAL');
     var mat = readTable_('MATERIALS').filter(function (m) { return String(m.MaterialID) === materialId; })[0];
     if (!mat) throw new AppError('ไม่พบสาร ' + materialId, 'NOT_FOUND');
+    assertMaterialVisible_(accessScope_(ctx), materialId, lots);
 
     var qty = numOrNull_(p.qty, 'จำนวนที่รับเข้า');
     if (qty === null || qty <= 0) throw new AppError('จำนวนที่รับเข้าต้องมากกว่า 0', 'BAD_QTY');
@@ -290,7 +305,7 @@ function lotSave_(p, ctx) {
     assertQtyForKind_(kind, qty);
 
     var f = lotFields_(p);
-    assertLegacyCodeFree_(lots, f.LegacyCode, null);
+    assertLegacyCodeFree_(lots, f.LegacyCode, null, accessScope_(ctx));
 
     // เลือกที่เก็บจากแผนผัง → ข้อความห้อง/ชั้นมาจากที่เก็บนั้นเสมอ ไม่ใช่ที่พิมพ์มา
     // ของที่รับเข้าจึงขึ้นบนแผนผังทันที และชื่อห้อง/ชั้นตรงกับแผนผังทุกตัวอักษร
@@ -299,7 +314,7 @@ function lotSave_(p, ctx) {
     if (placeId) {
       var places = activePlaces_();
       var dest = places.filter(function (x) { return String(x.PlaceID) === placeId; })[0];
-      if (!dest) {
+      if (!dest || placeHidden_(accessScope_(ctx, places), placeId)) {
         throw new AppError('ไม่พบที่เก็บที่เลือก (อาจถูกลบไปแล้ว) — กดซิงก์ข้อมูลแล้วเลือกใหม่ ' +
                            'หรือเพิ่มที่เก็บที่หน้าแผนผังก่อน', 'NO_PLACE');
       }

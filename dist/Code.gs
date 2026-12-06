@@ -28,8 +28,12 @@ var ALLOWED_DOMAIN = 'rmutr.ac.th';
 /** อายุ session token (ชั่วโมง) — หมดอายุแล้วหน้าเว็บจะขอ token ใหม่เองเงียบ ๆ */
 var SESSION_TTL_HOURS = 8;
 
-/** สิทธิ์ที่มีในระบบ (เรียงจากสูงไปต่ำ) */
-var ROLES = ['admin', 'staff', 'viewer'];
+/**
+ * สิทธิ์ที่มีในระบบ (เรียงจากสูงไปต่ำ)
+ *   high_user ทำได้เท่า staff ทุกอย่าง ต่างกันแค่มองเห็นที่เก็บที่ admin ล็อกไว้ให้ high_user ขึ้นไป
+ *   (ดู Access.gs) — ผู้ใช้เองไม่รู้ว่าตัวเองเป็น high_user หน้าเว็บเห็นเป็น staff
+ */
+var ROLES = ['admin', 'high_user', 'staff', 'viewer'];
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  2. ชื่อชีต
@@ -133,7 +137,7 @@ var SCHEMA = {
   USERS: [
     'Email',           // บัญชี Google — บัญชีรหัสผ่านเว้นว่าง
     'Name',
-    'Role',            // admin | staff | viewer
+    'Role',            // admin | high_user | staff | viewer
     'Status',          // ACTIVE | DISABLED
     'Notes',
     'AddedBy', 'AddedAt',
@@ -159,7 +163,8 @@ var SCHEMA = {
     'Sort',
     'Notes',
     'Status',          // ACTIVE | DELETED
-    'CreatedBy', 'CreatedAt', 'UpdatedBy', 'UpdatedAt'
+    'CreatedBy', 'CreatedAt', 'UpdatedBy', 'UpdatedAt',
+    'MinRole'          // ว่าง = ทุกคนเห็น · staff | high_user | admin = ต้องมีสิทธิ์อย่างน้อยเท่านี้ถึงจะเห็น (Access.gs)
   ],
 
   /** รูปภาพที่เก็บใน Google Drive — แถวนี้เก็บแค่รหัสไฟล์ */
@@ -927,7 +932,7 @@ function makeSessionFor_(user) {
       username: kind === 'PASSWORD' ? id : '',
       kind:     kind,
       name:     name,
-      role:     role
+      role:     clientRole_(role)     // high_user ไม่รู้ระดับตัวเอง — เห็นเป็น staff
     },
     expiresAt: exp
   };
@@ -1050,6 +1055,11 @@ function dropUsersCache_() {
   try { CacheService.getScriptCache().remove(USERS_CACHE_KEY); } catch (e) {}
 }
 
+/** context ที่ส่งกลับไปให้หน้าเว็บของเจ้าของเอง — ซ่อนระดับ high_user */
+function publicUser_(ctx) {
+  return { kind: ctx.kind, email: ctx.email, username: ctx.username, name: ctx.name, role: clientRole_(ctx.role) };
+}
+
 /** หาแถวผู้ใช้จาก context — รองรับทั้งบัญชี Google และบัญชีรหัสผ่าน */
 function findUserByAny_(ctx) {
   return ctx.kind === 'PASSWORD' ? findUserByUsername_(ctx.username) : findUser_(ctx.email);
@@ -1060,7 +1070,7 @@ function findUserByAny_(ctx) {
 //  ตรวจสิทธิ์
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** สิทธิ์ขั้นต่ำที่ต้องมี — admin > staff > viewer */
+/** สิทธิ์ขั้นต่ำที่ต้องมี — admin > high_user > staff > viewer */
 function requireRole_(ctx, minRole) {
   var have = ROLES.indexOf(String(ctx.role).toLowerCase());
   var need = ROLES.indexOf(minRole);
@@ -1755,6 +1765,13 @@ function lotSetShelfState_(p, ctx) {
     var allIds = sheet.getRange(2, cId + 1, last - 1, 1).getValues();
     var wanted = {};
     ids.forEach(function (id) { wanted[id.toLowerCase()] = true; });
+    // ล็อตในที่ที่ผู้ใช้มองไม่เห็นต้องไม่ถูกแตะ แม้จะส่งรหัสมาถูก
+    var scope = accessScope_(ctx);
+    if (scope.hiddenCount) {
+      readTable_('LOTS').forEach(function (l) {
+        if (lotHidden_(scope, l)) delete wanted[String(l.LotID).trim().toLowerCase()];
+      });
+    }
 
     var now = new Date();
     var n   = 0;
@@ -1787,6 +1804,7 @@ function txnPost_(p, ctx) {
   return withLock_(function () {
     var lot = findLot_(lotId);
     if (!lot) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+    assertLotVisible_(accessScope_(ctx), lot, lotId);
 
     var row = postTxn_({
       lotId:      lot.LotID,
@@ -1822,6 +1840,8 @@ function txnCancel_(p, ctx) {
       }
     }
     if (!target) throw new AppError('ไม่พบรายการ ' + txnId, 'NOT_FOUND');
+    var tLot = findLot_(target.LotID);
+    if (tLot && lotHidden_(accessScope_(ctx), tLot)) throw new AppError('ไม่พบรายการ ' + txnId, 'NOT_FOUND');
     if (String(target.Status).toUpperCase() === 'CANCELLED') {
       throw new AppError('รายการนี้ถูกยกเลิกไปแล้ว', 'ALREADY_CANCELLED');
     }
@@ -1870,7 +1890,7 @@ function findLot_(lotIdOrLegacyCode) {
  * @param {Object} p { lotId? , materialId? , limit? }  ส่งอย่างใดอย่างหนึ่ง
  * @return {Object} { txns:[...], total:Number }  เรียงใหม่สุดขึ้นก่อน
  */
-function historyList_(p) {
+function historyList_(p, ctx) {
   var lotId      = String(p.lotId || '').trim();
   var materialId = String(p.materialId || '').trim();
   var limit      = Math.min(Math.max(parseInt(p.limit, 10) || 200, 1), 500);
@@ -1878,13 +1898,25 @@ function historyList_(p) {
   if (!lotId && !materialId) throw new AppError('กรุณาระบุล็อตหรือสารที่ต้องการดูประวัติ', 'NO_TARGET');
 
   // อ้างด้วย Code เดิมของระบบเก่าก็ได้ (ผู้ใช้อ่านจากขวด)
+  var scope = accessScope_(ctx);
+  var lots  = readTable_('LOTS');
   if (lotId) {
     var lot = findLot_(lotId);
     if (!lot) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+    assertLotVisible_(scope, lot, lotId);
     lotId = lot.LotID;
+  } else {
+    assertMaterialVisible_(scope, materialId, lots);
+  }
+
+  // ประวัติของสารรวมทุกล็อต — ตัดล็อตที่อยู่ในที่ที่มองไม่เห็นออก
+  var hiddenLot = {};
+  if (scope.hiddenCount) {
+    lots.forEach(function (l) { if (lotHidden_(scope, l)) hiddenLot[String(l.LotID)] = true; });
   }
 
   var rows = readTable_('TRANSACTIONS').filter(function (t) {
+    if (hiddenLot[String(t.LotID)]) return false;
     return lotId ? String(t.LotID) === lotId : String(t.MaterialID) === materialId;
   });
 
@@ -2060,6 +2092,9 @@ function materialSave_(p, ctx) {
     var materials = readTable_('MATERIALS');
     var cur = id ? materials.filter(function (m) { return String(m.MaterialID) === id; })[0] : null;
     if (id && !cur) throw new AppError('ไม่พบสาร ' + id, 'NOT_FOUND');
+    var scope = accessScope_(ctx);
+    var hiddenMat = scope.hiddenCount ? hiddenMaterialIds_(scope, readTable_('LOTS')) : {};
+    if (cur && hiddenMat[id]) throw new AppError('ไม่พบสาร ' + id, 'NOT_FOUND');
 
     var f = materialFields_(p, cur);
     var inci  = f.INCIName  !== undefined ? f.INCIName  : s_(cur ? cur.INCIName : '');
@@ -2070,6 +2105,10 @@ function materialSave_(p, ctx) {
     }
 
     var dup = findMaterialByName_(materials, inci, trade, cur ? String(cur.MaterialID) : null);
+    if (dup && hiddenMat[String(dup.MaterialID)]) {
+      // ชื่อชนกับสารที่ผู้ใช้มองไม่เห็น — ห้ามบอกชื่อหรือรหัสของสารนั้น
+      throw new AppError('ใช้ชื่อนี้ไม่ได้ — กรุณาติดต่อผู้ดูแลระบบ', 'DUPLICATE_MATERIAL');
+    }
     if (dup) {
       var dupName = s_(dup.INCIName) || s_(dup.TradeName);
       var e = new AppError(
@@ -2134,12 +2173,16 @@ function lotFields_(p) {
 }
 
 /** รหัสเดิมบนขวดต้องไม่ซ้ำ เพราะใช้เป็นกุญแจตอนนำเข้า CSV และตอนค้นหา */
-function assertLegacyCodeFree_(lots, code, exceptId) {
+function assertLegacyCodeFree_(lots, code, exceptId, scope) {
   if (!code) return;
   var key = String(code).trim().toLowerCase();
   for (var i = 0; i < lots.length; i++) {
     if (exceptId && String(lots[i].LotID) === exceptId) continue;
     if (String(lots[i].LegacyCode || '').trim().toLowerCase() === key) {
+      // ชนกับล็อตที่ผู้ใช้มองไม่เห็น — ห้ามบอกรหัสล็อตนั้น
+      if (scope && lotHidden_(scope, lots[i])) {
+        throw new AppError('ใช้รหัสเดิม "' + code + '" ไม่ได้ — กรุณาตรวจรหัสบนขวดอีกครั้ง', 'DUPLICATE_CODE');
+      }
       throw new AppError('รหัสเดิมบนขวด "' + code + '" ถูกใช้กับล็อต ' + lots[i].LotID + ' แล้ว', 'DUPLICATE_CODE');
     }
   }
@@ -2158,7 +2201,9 @@ function lotSave_(p, ctx) {
   // สร้างสารใหม่พร้อมกันในคำสั่งเดียว (ทำนอก lock ของล็อต เพราะ materialSave_ ถือ lock เอง)
   var materialId = s_(p.materialId, 20);
   // ตรวจที่เก็บก่อนสร้างสาร — ถ้าไปเจอทีหลังใน lock สารใหม่จะถูกสร้างค้างไว้โดยไม่มีล็อต
-  if (!lotId && p.placeId && !activePlaces_().some(function (x) { return String(x.PlaceID) === s_(p.placeId, 20); })) {
+  var preScope = accessScope_(ctx);
+  if (!lotId && p.placeId && (placeHidden_(preScope, s_(p.placeId, 20)) ||
+      !activePlaces_().some(function (x) { return String(x.PlaceID) === s_(p.placeId, 20); }))) {
     throw new AppError('ไม่พบที่เก็บที่เลือก (อาจถูกลบไปแล้ว) — กดซิงก์ข้อมูลแล้วเลือกใหม่ ' +
                        'หรือเพิ่มที่เก็บที่หน้าแผนผังก่อน', 'NO_PLACE');
   }
@@ -2173,6 +2218,7 @@ function lotSave_(p, ctx) {
     if (lotId) {
       var cur = lots.filter(function (l) { return String(l.LotID) === lotId; })[0];
       if (!cur) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+      assertLotVisible_(accessScope_(ctx), cur, lotId);
 
       if (p.qty !== undefined) {
         throw new AppError(
@@ -2188,7 +2234,7 @@ function lotSave_(p, ctx) {
       }
 
       var patch = lotFields_(p);
-      if (patch.LegacyCode !== undefined) assertLegacyCodeFree_(lots, patch.LegacyCode, lotId);
+      if (patch.LegacyCode !== undefined) assertLegacyCodeFree_(lots, patch.LegacyCode, lotId, accessScope_(ctx));
       patch.UpdatedBy = ctx.email;
       patch.UpdatedAt = new Date();
       updateRowById_('LOTS', 'LotID', lotId, patch);
@@ -2201,6 +2247,7 @@ function lotSave_(p, ctx) {
     if (!materialId) throw new AppError('กรุณาเลือกสารที่จะรับเข้า', 'NO_MATERIAL');
     var mat = readTable_('MATERIALS').filter(function (m) { return String(m.MaterialID) === materialId; })[0];
     if (!mat) throw new AppError('ไม่พบสาร ' + materialId, 'NOT_FOUND');
+    assertMaterialVisible_(accessScope_(ctx), materialId, lots);
 
     var qty = numOrNull_(p.qty, 'จำนวนที่รับเข้า');
     if (qty === null || qty <= 0) throw new AppError('จำนวนที่รับเข้าต้องมากกว่า 0', 'BAD_QTY');
@@ -2209,7 +2256,7 @@ function lotSave_(p, ctx) {
     assertQtyForKind_(kind, qty);
 
     var f = lotFields_(p);
-    assertLegacyCodeFree_(lots, f.LegacyCode, null);
+    assertLegacyCodeFree_(lots, f.LegacyCode, null, accessScope_(ctx));
 
     // เลือกที่เก็บจากแผนผัง → ข้อความห้อง/ชั้นมาจากที่เก็บนั้นเสมอ ไม่ใช่ที่พิมพ์มา
     // ของที่รับเข้าจึงขึ้นบนแผนผังทันที และชื่อห้อง/ชั้นตรงกับแผนผังทุกตัวอักษร
@@ -2218,7 +2265,7 @@ function lotSave_(p, ctx) {
     if (placeId) {
       var places = activePlaces_();
       var dest = places.filter(function (x) { return String(x.PlaceID) === placeId; })[0];
-      if (!dest) {
+      if (!dest || placeHidden_(accessScope_(ctx, places), placeId)) {
         throw new AppError('ไม่พบที่เก็บที่เลือก (อาจถูกลบไปแล้ว) — กดซิงก์ข้อมูลแล้วเลือกใหม่ ' +
                            'หรือเพิ่มที่เก็บที่หน้าแผนผังก่อน', 'NO_PLACE');
       }
@@ -2342,13 +2389,17 @@ function parsePlaceColor_(v) {
   return t.toLowerCase();
 }
 
-/** ชื่อที่เก็บห้ามซ้ำกันภายใต้พ่อเดียวกัน (กันสับสนเวลามองหาของ) */
-function assertPlaceNameFree_(places, parentId, name, exceptId) {
+/** ชื่อที่เก็บห้ามซ้ำกันภายใต้พ่อเดียวกัน (กันสับสนเวลามองหาของ)
+ *  ชนกับที่เก็บที่ผู้ใช้มองไม่เห็น → ไม่บอกชื่อหรือว่า "มีอยู่แล้ว" ให้ตั้งชื่ออื่นเฉย ๆ */
+function assertPlaceNameFree_(places, parentId, name, exceptId, scope) {
   var key = String(name).toLowerCase();
   places.forEach(function (p) {
     if (exceptId && String(p.PlaceID) === String(exceptId)) return;
     if (String(p.ParentID || '') !== String(parentId || '')) return;
     if (String(p.Name).toLowerCase() === key) {
+      if (scope && placeHidden_(scope, p.PlaceID)) {
+        throw new AppError('ใช้ชื่อ "' + name + '" ตรงนี้ไม่ได้ — กรุณาตั้งชื่ออื่น', 'DUPLICATE_PLACE');
+      }
       throw new AppError('มีที่เก็บชื่อ "' + name + '" อยู่แล้วในระดับเดียวกัน', 'DUPLICATE_PLACE');
     }
   });
@@ -2367,12 +2418,13 @@ function placeSave_(p, ctx) {
     var byId = {};
     places.forEach(function (x) { byId[String(x.PlaceID)] = x; });
 
+    var scope = accessScope_(ctx, places);
     var cur = id ? byId[id] : null;
-    if (id && !cur) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
+    if (id && (!cur || placeHidden_(scope, id))) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
 
     var parentId = p.parentId !== undefined ? s_(p.parentId, 20) : (cur ? String(cur.ParentID || '') : '');
     var parent   = parentId ? byId[parentId] : null;
-    if (parentId && !parent) throw new AppError('ไม่พบที่เก็บแม่ ' + parentId, 'NOT_FOUND');
+    if (parentId && (!parent || placeHidden_(scope, parentId))) throw new AppError('ไม่พบที่เก็บแม่ ' + parentId, 'NOT_FOUND');
 
     var name = p.name !== undefined ? s_(p.name, 80) : (cur ? String(cur.Name) : '');
     if (!name) throw new AppError('กรุณากรอกชื่อที่เก็บ', 'NO_NAME');
@@ -2399,7 +2451,7 @@ function placeSave_(p, ctx) {
       });
     }
 
-    assertPlaceNameFree_(places, parentId, name, cur ? cur.PlaceID : null);
+    assertPlaceNameFree_(places, parentId, name, cur ? cur.PlaceID : null, scope);
 
     var now = new Date();
     var row = {
@@ -2449,13 +2501,19 @@ function placeDelete_(p, ctx) {
 
   return withLock_(function () {
     var places = activePlaces_();
+    var scope = accessScope_(ctx, places);
     var cur = places.filter(function (x) { return String(x.PlaceID) === id; })[0];
-    if (!cur) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
+    if (!cur || placeHidden_(scope, id)) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
 
     var kids = places.filter(function (x) { return String(x.ParentID) === id; });
+    // บอกจำนวนและชื่อเฉพาะที่ผู้ใช้เห็นได้ — ที่เก็บข้างในที่ล็อกไว้ห้ามหลุดชื่อออกมาทางข้อความนี้
+    var seen = kids.filter(function (x) { return !placeHidden_(scope, x.PlaceID); });
+    if (seen.length) {
+      throw new AppError('"' + cur.Name + '" ยังมีที่เก็บข้างใน ' + seen.length +
+        ' แห่ง (เช่น ' + seen[0].Name + ') — ลบหรือย้ายออกก่อน', 'NOT_EMPTY');
+    }
     if (kids.length) {
-      throw new AppError('"' + cur.Name + '" ยังมีที่เก็บข้างใน ' + kids.length +
-        ' แห่ง (เช่น ' + kids[0].Name + ') — ลบหรือย้ายออกก่อน', 'NOT_EMPTY');
+      throw new AppError('ลบ "' + cur.Name + '" ไม่ได้ในตอนนี้ — กรุณาติดต่อผู้ดูแลระบบ', 'NOT_EMPTY');
     }
 
     var held = readTable_('LOTS').filter(function (l) {
@@ -2526,8 +2584,9 @@ function lotMove_(p, ctx) {
 
   return withLock_(function () {
     var places = activePlaces_();
+    var scope = accessScope_(ctx, places);
     var dest = places.filter(function (x) { return String(x.PlaceID) === toPlaceId; })[0];
-    if (!dest) throw new AppError('ไม่พบที่เก็บปลายทาง ' + toPlaceId, 'NOT_FOUND');
+    if (!dest || placeHidden_(scope, toPlaceId)) throw new AppError('ไม่พบที่เก็บปลายทาง ' + toPlaceId, 'NOT_FOUND');
 
     var lots = readTable_('LOTS');
     var byId = {};
@@ -2543,7 +2602,7 @@ function lotMove_(p, ctx) {
 
     ids.forEach(function (raw) {
       var lot = byId[raw.toLowerCase()];
-      if (!lot) { skipped++; return; }
+      if (!lot || lotHidden_(scope, lot)) { skipped++; return; }   // มองไม่เห็น = เหมือนไม่มี
       var fromId = String(lot.PlaceID || '');
       if (fromId === toPlaceId) { skipped++; return; }   // อยู่ที่นั่นอยู่แล้ว
 
@@ -2646,13 +2705,32 @@ function activePhotosOf_(ownerType, ownerId) {
   });
 }
 
-function assertPhotoOwnerExists_(ownerType, ownerId) {
+/**
+ * เจ้าของรูปต้องมีอยู่จริง และผู้ใช้ต้องมองเห็น — ที่เก็บ/ล็อต/สารที่ถูกซ่อน ตอบเหมือนไม่มี
+ * @param {Object=} ctx  ไม่ส่ง = ไม่ตรวจการมองเห็น (ใช้ภายในระบบ)
+ */
+function assertPhotoOwnerExists_(ownerType, ownerId, ctx) {
   var map = { PLACE: ['PLACES', 'PlaceID'], MATERIAL: ['MATERIALS', 'MaterialID'], LOT: ['LOTS', 'LotID'] };
   var spec = map[ownerType];
   var hit = readTable_(spec[0]).filter(function (r) {
     return String(r[spec[1]]) === String(ownerId) && String(r.Status || 'ACTIVE').toUpperCase() !== 'DELETED';
   })[0];
-  if (!hit) throw new AppError('ไม่พบรายการที่จะแนบรูป: ' + ownerId, 'NOT_FOUND');
+  if (!hit || (ctx && photoOwnerHidden_(ctx, ownerType, ownerId))) {
+    throw new AppError('ไม่พบรายการที่จะแนบรูป: ' + ownerId, 'NOT_FOUND');
+  }
+}
+
+function photoOwnerHidden_(ctx, ownerType, ownerId) {
+  var scope = accessScope_(ctx);
+  if (!scope.hiddenCount) return false;
+  var id = String(ownerId);
+  if (ownerType === 'PLACE') return placeHidden_(scope, id);
+  var lots = readTable_('LOTS');
+  if (ownerType === 'LOT') {
+    return lots.some(function (l) { return String(l.LotID) === id && lotHidden_(scope, l); });
+  }
+  if (ownerType === 'MATERIAL') return !!hiddenMaterialIds_(scope, lots)[id];
+  return false;
 }
 
 /**
@@ -2663,7 +2741,7 @@ function photoUpload_(p, ctx) {
   var ownerType = String(p.ownerType || '').toUpperCase();
   var ownerId   = s_(p.ownerId, 20);
   if (PHOTO_OWNERS.indexOf(ownerType) === -1) throw new AppError('ชนิดเจ้าของรูปไม่ถูกต้อง', 'BAD_OWNER');
-  assertPhotoOwnerExists_(ownerType, ownerId);
+  assertPhotoOwnerExists_(ownerType, ownerId, ctx);
 
   var b64 = String(p.data || '').replace(/^data:[^;]*;base64,/, '').replace(/\s+/g, '');
   if (!b64) throw new AppError('ไม่พบข้อมูลรูป', 'NO_DATA');
@@ -2726,7 +2804,8 @@ function photoUpdate_(p, ctx) {
   return withLock_(function () {
     var all = readTable_('PHOTOS');
     var cur = all.filter(function (ph) { return String(ph.PhotoID) === id; })[0];
-    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED') {
+    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED' ||
+        photoOwnerHidden_(ctx, String(cur.OwnerType), String(cur.OwnerID))) {
       throw new AppError('ไม่พบรูป ' + id, 'NOT_FOUND');
     }
 
@@ -2752,7 +2831,8 @@ function photoDelete_(p, ctx) {
 
   return withLock_(function () {
     var cur = readTable_('PHOTOS').filter(function (ph) { return String(ph.PhotoID) === id; })[0];
-    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED') {
+    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED' ||
+        photoOwnerHidden_(ctx, String(cur.OwnerType), String(cur.OwnerID))) {
       throw new AppError('ไม่พบรูป ' + id, 'NOT_FOUND');
     }
     updateRowById_('PHOTOS', 'PhotoID', id, { Status: 'DELETED' });
@@ -2797,6 +2877,9 @@ function trashPhotoFile_(fileId) {
  *    เลขเปลี่ยน   → โหลด snapshot ใหม่ 1 ครั้ง
  *
  *  ทุกครั้งที่มีการเขียนข้อมูล withLock_() จะเพิ่มเลขเวอร์ชันและล้าง cache ให้เอง
+ *
+ *  snapshot ใน cache คือชุดเต็มที่ใช้ร่วมกันทุกคน ห้ามส่งออกไปตรง ๆ —
+ *  คำสั่ง snapshot ส่งผ่าน snapshotFor_ (Access.gs) ที่ตัดที่เก็บที่ผู้ใช้มองไม่เห็นออกก่อนเสมอ
  */
 
 /** คอลัมน์ที่ส่งไปหน้าเว็บ (ตัดคอลัมน์ที่ UI ไม่ใช้ออกเพื่อให้ payload เล็ก) */
@@ -2808,7 +2891,8 @@ var SNAP_FIELDS = {
               'ExpireDate', 'ShelfState', 'Status', 'LegacyCode',
               'ShelfStateBy', 'ShelfStateAt'],
 
-  places:    ['PlaceID', 'ParentID', 'Kind', 'Name', 'X', 'Y', 'W', 'H', 'Color', 'Sort', 'Notes'],
+  // MinRole ส่งถึงมือ admin เท่านั้น — snapshotFor_ ตัดคอลัมน์นี้ออกให้คนอื่นเสมอ
+  places:    ['PlaceID', 'ParentID', 'Kind', 'Name', 'X', 'Y', 'W', 'H', 'Color', 'Sort', 'Notes', 'MinRole'],
   photos:    ['PhotoID', 'OwnerType', 'OwnerID', 'DriveFileID', 'Width', 'Height', 'Caption', 'Sort']
 };
 
@@ -2962,6 +3046,298 @@ function dropSnapshotCache_() {
     for (var i = 0; i < 61; i++) keys.push('snapshot_' + i);
     CacheService.getScriptCache().removeAll(keys);
   } catch (e) { /* ไม่สำคัญพอให้ล้มงาน */ }
+}
+
+// ═════════════════════ Access.gs ═════════════════════
+/**
+ * ============================================================================
+ *  Access.gs  —  ที่เก็บที่ล็อกไว้ให้เห็นเฉพาะบางระดับ (กฎการมองเห็น)
+ * ============================================================================
+ *
+ *  admin ตั้งได้ทีละห้อง / ตู้ / ชั้น ว่า "ต้องมีสิทธิ์อย่างน้อยระดับไหนถึงจะเห็น"
+ *  (คอลัมน์ MinRole ของตาราง Places) ค่าว่าง = ไม่จำกัด ทุกคนเห็นเหมือนเดิม
+ *
+ *  กฎไหลลงข้างล่าง: ที่เก็บจะ "มองเห็น" ได้ก็ต่อเมื่อผ่านกฎของตัวเองและของทุกชั้นที่ครอบอยู่
+ *  ตั้งชั้นข้างในให้เข้มกว่าได้ แต่ตั้งให้หลวมกว่าห้องที่ล็อกไว้ไม่มีผล
+ *  เพราะคนที่มองไม่เห็นห้อง ก็ไม่มีทางเดินไปถึงชั้นข้างในอยู่แล้ว
+ *
+ *  ที่เก็บที่มองไม่เห็น = หายไปทั้งหมด ไม่ใช่ขึ้นว่า "ล็อก"
+ *    · ล็อตที่อยู่ในนั้น และประวัติของล็อตนั้น
+ *    · สารที่ทุกล็อตอยู่ในที่ที่มองไม่เห็น (สารที่มีล็อตอยู่ที่อื่นด้วยยังเห็น แต่เห็นเฉพาะล็อตที่อื่น)
+ *    · รูปของสิ่งเหล่านั้น
+ *  ตรวจที่หลังบ้านทุกคำสั่ง ไม่ได้พึ่งแค่หน้าจอ — คำสั่งที่อ้างถึงของที่มองไม่เห็น
+ *  ได้คำตอบเดียวกับของที่ไม่มีอยู่จริง (NOT_FOUND) จะได้เดาไม่ออกว่ามีของซ่อนอยู่
+ *
+ *  ผู้ใช้ที่ไม่ใช่ admin ไม่รู้ระดับสิทธิ์ของตัวเอง: high_user ถูกส่งไปหน้าเว็บเป็น staff
+ *  และไม่มีคำสั่งไหนส่งกฎการมองเห็นออกไป ยกเว้นให้ admin
+ */
+
+/** ค่าที่ตั้งเป็นกฎได้ (ค่าว่าง = ไม่จำกัด) */
+var ACCESS_ROLES = ['viewer', 'staff', 'high_user', 'admin'];
+
+/** ลำดับของสิทธิ์ — เลขน้อย = สูงกว่า · สิทธิ์ที่ไม่รู้จักถือว่าต่ำสุด (ปลอดภัยไว้ก่อน) */
+function roleRank_(role) {
+  var i = ROLES.indexOf(String(role || '').toLowerCase().trim());
+  return i === -1 ? ROLES.length : i;
+}
+
+/** role สูงพอสำหรับ minRole ไหม */
+function roleMeets_(role, minRole) {
+  return roleRank_(role) <= roleRank_(minRole);
+}
+
+/** สิทธิ์ที่หน้าเว็บของผู้ใช้คนนั้นได้เห็น — high_user ต้องไม่รู้ว่าตัวเองต่างจาก staff */
+function clientRole_(role) {
+  var r = String(role || 'viewer').toLowerCase();
+  return r === 'high_user' ? 'staff' : r;
+}
+
+/** อ่านค่ากฎจากชีต — ค่าแปลกที่พิมพ์มือลงชีตถือว่าเป็น admin (ซ่อนไว้ก่อนดีกว่าเผลอเปิด) */
+function minRoleOf_(v) {
+  var r = String(v === undefined || v === null ? '' : v).trim().toLowerCase();
+  if (!r) return '';
+  return ACCESS_ROLES.indexOf(r) === -1 ? 'admin' : r;
+}
+
+/**
+ * คำนวณว่าผู้ใช้คนนี้มองไม่เห็นที่เก็บไหนบ้าง
+ * @param {string} role
+ * @param {Array} places  [{PlaceID, ParentID, MinRole}, ...] — แถวจากชีตหรือจาก snapshot ก็ได้
+ * @return {Object} { role, admin, hidden:{PlaceID:true}, hiddenCount }
+ */
+function accessScopeFor_(role, places) {
+  var byId = {};
+  places.forEach(function (p) { byId[String(p.PlaceID)] = p; });
+
+  var memo = {};
+  function isHidden(id) {
+    if (memo.hasOwnProperty(id)) return memo[id];
+    memo[id] = false;                         // กันวนไม่รู้จบถ้าข้อมูลพ่อ-ลูกเสีย
+    var p = byId[id];
+    if (!p) return false;
+    var rule = minRoleOf_(p.MinRole);
+    var h = (rule && !roleMeets_(role, rule)) ||
+            (p.ParentID ? isHidden(String(p.ParentID)) : false);
+    memo[id] = h;
+    return h;
+  }
+
+  var hidden = {}, n = 0;
+  Object.keys(byId).forEach(function (id) {
+    if (isHidden(id)) { hidden[id] = true; n++; }
+  });
+  return { role: String(role || '').toLowerCase(), admin: String(role || '').toLowerCase() === 'admin',
+           hidden: hidden, hiddenCount: n };
+}
+
+/** ขอบเขตของผู้ใช้จากตาราง Places ปัจจุบัน (ใช้ในคำสั่งที่แก้ข้อมูล) */
+function accessScope_(ctx, places) {
+  return accessScopeFor_(ctx.role, places || activePlaces_());
+}
+
+function placeHidden_(scope, placeId) {
+  return !!(placeId && scope.hidden[String(placeId)]);
+}
+
+/** ล็อตที่ไม่มีที่เก็บ (ข้อมูลเก่าที่ยังไม่ผูกแผนผัง) ไม่มีกฎใดคุม — เห็นเหมือนเดิม */
+function lotHidden_(scope, lot) {
+  return placeHidden_(scope, lot && lot.PlaceID);
+}
+
+/**
+ * สารที่ต้องซ่อน = มีล็อตอย่างน้อย 1 ล็อต และทุกล็อตอยู่ในที่ที่มองไม่เห็น
+ * สารที่ยังไม่มีล็อตเลยไม่ได้อยู่ที่ไหน จึงไม่มีกฎใดคุม
+ * @param {Array} lots  [{MaterialID, PlaceID}, ...]
+ * @return {Object} { MaterialID: true }
+ */
+function hiddenMaterialIds_(scope, lots) {
+  var seen = {}, shown = {};
+  lots.forEach(function (l) {
+    var m = String(l.MaterialID || '');
+    if (!m) return;
+    seen[m] = true;
+    if (!lotHidden_(scope, l)) shown[m] = true;
+  });
+  var out = {};
+  Object.keys(seen).forEach(function (m) { if (!shown[m]) out[m] = true; });
+  return out;
+}
+
+/** ตอบเหมือนหาไม่พบทุกประการ — ข้อความต่างกันนิดเดียวก็พอให้เดาได้ว่ามีของซ่อนอยู่ */
+function notFound_(what, id) {
+  return new AppError('ไม่พบ' + what + ' ' + id, 'NOT_FOUND');
+}
+
+function assertPlaceVisible_(scope, placeId, what) {
+  if (placeHidden_(scope, placeId)) throw notFound_(what || 'ที่เก็บ', placeId);
+}
+
+function assertLotVisible_(scope, lot, idForMsg) {
+  if (lotHidden_(scope, lot)) throw notFound_('ล็อต', idForMsg || lot.LotID);
+}
+
+function assertMaterialVisible_(scope, materialId, lots) {
+  if (scope.admin || !scope.hiddenCount) return;
+  if (hiddenMaterialIds_(scope, lots || readTable_('LOTS'))[String(materialId)]) {
+    throw notFound_('สาร', materialId);
+  }
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  ตั้งกฎ (admin เท่านั้น)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * @param {Object} p { placeId, minRole }  minRole = '' เพื่อยกเลิกกฎ
+ */
+function placeSetAccess_(p, ctx) {
+  var id = s_(p.placeId, 20);
+  var want = String(p.minRole === undefined || p.minRole === null ? '' : p.minRole).trim().toLowerCase();
+  if (want && ACCESS_ROLES.indexOf(want) === -1) {
+    throw new AppError('ระดับไม่ถูกต้อง: "' + p.minRole + '" — เลือกได้ ทุกคน, staff, high_user หรือ admin', 'BAD_ROLE');
+  }
+
+  return withLock_(function () {
+    var places = activePlaces_();
+    var cur = places.filter(function (x) { return String(x.PlaceID) === id; })[0];
+    if (!cur) throw new AppError('ไม่พบที่เก็บ ' + id, 'NOT_FOUND');
+
+    var before = minRoleOf_(cur.MinRole);
+    if (before === want) return { placeId: id, minRole: want, changed: false };
+
+    updateRowById_('PLACES', 'PlaceID', id, { MinRole: want, UpdatedBy: ctx.email, UpdatedAt: new Date() });
+    audit_(ctx.email, 'PLACE_ACCESS', 'Places', id, {
+      name: String(cur.Name), path: placePath_(places, id).join(' › '),
+      from: before || 'ทุกคน', to: want || 'ทุกคน'
+    });
+    return { placeId: id, minRole: want, changed: true };
+  });
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  snapshot ของแต่ละคน
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * รหัสขอบเขตแบบทึบ — ผูกกับเลขเวอร์ชันที่ส่งให้หน้าเว็บ
+ * หน้าเว็บเก็บ snapshot ไว้ในเครื่องและใช้ซ้ำเมื่อเลขเวอร์ชันเท่าเดิม ถ้าเลขไม่ผูกกับขอบเขต
+ * คนที่ล็อกอินต่อจากอีกคนบนเครื่องเดียวกัน หรือคนที่เพิ่งถูกลดสิทธิ์ จะเห็นข้อมูลชุดเก่า
+ * เซ็นด้วย SESSION_SECRET เพื่อไม่ให้ไล่เดาย้อนได้ว่าที่เก็บไหนถูกซ่อน
+ */
+function scopeKey_(scope) {
+  var ids = Object.keys(scope.hidden).sort().join(',');
+  return signBody_('scope|' + (scope.admin ? 'A' : 'U') + '|' + ids).slice(0, 12);
+}
+
+function versionFor_(scope, version) {
+  return String(version) + '.' + scopeKey_(scope);
+}
+
+/** เลขเวอร์ชันที่ผู้ใช้คนนี้ควรเห็น (คำสั่ง version / me) */
+function versionForCtx_(ctx) {
+  return versionFor_(accessScope_(ctx), getVersion_());
+}
+
+/**
+ * ตัด snapshot ทั้งชุด (ที่ cache ไว้ใช้ร่วมกันทุกคน) ให้เหลือเฉพาะที่ผู้ใช้คนนี้เห็นได้
+ * ไม่แก้ object เดิม เพราะเป็นตัวเดียวกับที่ cache ไว้
+ */
+function snapshotFor_(snap, ctx) {
+  var pf = snap.places.fields;
+  var iPid = pf.indexOf('PlaceID'), iPar = pf.indexOf('ParentID'), iMin = pf.indexOf('MinRole');
+  var placeObjs = snap.places.rows.map(function (r) {
+    return { PlaceID: r[iPid], ParentID: r[iPar], MinRole: iMin === -1 ? '' : r[iMin] };
+  });
+  var scope = accessScopeFor_(ctx.role, placeObjs);
+
+  var out = {};
+  Object.keys(snap).forEach(function (k) { out[k] = snap[k]; });
+  out.version = versionFor_(scope, snap.version);
+
+  // admin เห็นทุกอย่าง รวมถึงกฎ
+  if (scope.admin) return out;
+
+  // ── ที่เก็บ: ตัดแถวที่มองไม่เห็น และตัดคอลัมน์กฎออกเสมอ ─────────────────
+  var keepCols = [];
+  pf.forEach(function (f, i) { if (f !== 'MinRole') keepCols.push(i); });
+  var placeRows = snap.places.rows
+    .filter(function (r) { return !scope.hidden[String(r[iPid])]; })
+    .map(function (r) { return keepCols.map(function (i) { return r[i]; }); });
+  out.places = { fields: keepCols.map(function (i) { return pf[i]; }), rows: placeRows };
+
+  // ── ล็อตและยอดคงเหลือ ───────────────────────────────────────────────────
+  var lf = snap.lots.fields;
+  var lPid = lf.indexOf('PlaceID'), lLot = lf.indexOf('LotID'), lMat = lf.indexOf('MaterialID');
+  var lotObjs = snap.lots.rows.map(function (r) { return { PlaceID: r[lPid], MaterialID: r[lMat] }; });
+  var hiddenMat = hiddenMaterialIds_(scope, lotObjs);
+  var hiddenLot = {};
+  var lotRows = snap.lots.rows.filter(function (r) {
+    if (scope.hidden[String(r[lPid])]) { hiddenLot[String(r[lLot])] = true; return false; }
+    return true;
+  });
+  out.lots = { fields: lf, rows: lotRows };
+
+  var bal = {};
+  Object.keys(snap.balances || {}).forEach(function (k) { if (!hiddenLot[k]) bal[k] = snap.balances[k]; });
+  out.balances = bal;
+
+  // ── สาร ─────────────────────────────────────────────────────────────────
+  var mf = snap.materials.fields, mId = mf.indexOf('MaterialID');
+  var matRows = snap.materials.rows.filter(function (r) { return !hiddenMat[String(r[mId])]; });
+  out.materials = { fields: mf, rows: matRows };
+
+  // ── รูป ─────────────────────────────────────────────────────────────────
+  var phf = snap.photos.fields, phT = phf.indexOf('OwnerType'), phO = phf.indexOf('OwnerID');
+  var photoRows = snap.photos.rows.filter(function (r) {
+    var t = String(r[phT]), o = String(r[phO]);
+    if (t === 'PLACE')    return !scope.hidden[o];
+    if (t === 'LOT')      return !hiddenLot[o];
+    if (t === 'MATERIAL') return !hiddenMat[o];
+    return true;
+  });
+  out.photos = { fields: phf, rows: photoRows };
+
+  // ── ตัวเลือกห้อง/ชั้น: ชื่อของที่ที่มองไม่เห็นก็ไม่ควรโผล่ในรายการให้เลือก ──
+  out.settings = settingsFor_(snap.settings, snap.places, scope);
+
+  // จำนวนรายการเคลื่อนไหวทั้งระบบบอกได้ว่ามีของซ่อนอยู่ — ไม่ส่งให้ใครนอกจาก admin
+  out.counts = {
+    materials: matRows.length,
+    lots:      lotRows.length,
+    places:    placeRows.length,
+    photos:    photoRows.length
+  };
+  return out;
+}
+
+/** ตัดชื่อห้อง/ชั้นของที่ที่มองไม่เห็นออกจากรายการตัวเลือก Room / Shelf */
+function settingsFor_(settings, placesTable, scope) {
+  if (!settings || !scope.hiddenCount) return settings;
+  var pf = placesTable.fields;
+  var objs = placesTable.rows.map(function (r) {
+    return { PlaceID: String(r[pf.indexOf('PlaceID')]), ParentID: String(r[pf.indexOf('ParentID')] || ''),
+             Name: String(r[pf.indexOf('Name')]) };
+  });
+  var hideRoom = {}, hideShelf = {}, showRoom = {}, showShelf = {};
+  objs.forEach(function (p) {
+    var t = placeTextFor_(objs, p.PlaceID);
+    var h = !!scope.hidden[p.PlaceID];
+    if (!p.ParentID) (h ? hideRoom : showRoom)[t.Room.toLowerCase()] = true;
+    if (t.Shelf) (h ? hideShelf : showShelf)[t.Shelf.toLowerCase()] = true;
+  });
+  var out = {};
+  Object.keys(settings).forEach(function (type) {
+    var list = settings[type];
+    if (type === 'Room') {
+      list = list.filter(function (v) { var k = String(v).toLowerCase(); return !hideRoom[k] || showRoom[k]; });
+    } else if (type === 'Shelf') {
+      list = list.filter(function (v) { var k = String(v).toLowerCase(); return !hideShelf[k] || showShelf[k]; });
+    }
+    out[type] = list;
+  });
+  return out;
 }
 
 // ═════════════════════ Import.gs ═════════════════════
@@ -4070,9 +4446,10 @@ function ROUTES_() {
     'login.password':    { fn: function (p)        { return authLoginPassword_(p); },                           role: null },
     'password.change':   { fn: function (p, ctx)   { return authChangePassword_(p, ctx); },                     role: 'viewer' },
     'logout.all':        { fn: function (p, ctx)   { return authLogoutAll_(p, ctx); },                          role: 'viewer' },
-    'me':                { fn: function (p, ctx)   { return { user: ctx, version: getVersion_() }; },           role: 'viewer' },
-    'version':           { fn: function ()         { return { version: getVersion_() }; },                      role: 'viewer' },
-    'snapshot':          { fn: function ()         { return getSnapshot_(); },                                  role: 'viewer' },
+    'me':                { fn: function (p, ctx)   { return { user: publicUser_(ctx), version: versionForCtx_(ctx) }; }, role: 'viewer' },
+    'version':           { fn: function (p, ctx)   { return { version: versionForCtx_(ctx) }; },                role: 'viewer' },
+    // ชุดเต็มอยู่ใน cache ร่วมกัน — ตัดเฉพาะที่ผู้ใช้คนนี้เห็นได้ก่อนส่งทุกครั้ง
+    'snapshot':          { fn: function (p, ctx)   { return snapshotFor_(getSnapshot_(), ctx); },               role: 'viewer' },
 
     // ── ผู้ใช้ (admin เท่านั้น) ─────────────────────────────────────────────
     'users.list':        { fn: function (p, ctx)   { return usersList_(); },              role: 'admin' },
@@ -4091,10 +4468,12 @@ function ROUTES_() {
 
     // ── คลัง (ส่วนที่หน้าจอจะมาใช้ใน Phase 2) ───────────────────────────────
     'lot.setShelfState': { fn: function (p, ctx)   { return lotSetShelfState_(p, ctx); }, role: 'staff' },
-    'history':         { fn: function (p)       { return historyList_(p); },                 role: 'viewer' },
+    'history':         { fn: function (p, ctx)  { return historyList_(p, ctx); },            role: 'viewer' },
 
     'place.save':      { fn: function (p, ctx)  { return placeSave_(p, ctx); },                  role: 'staff' },
     'place.delete':    { fn: function (p, ctx)  { return placeDelete_(p, ctx); },                role: 'staff' },
+    // กฎการมองเห็นที่เก็บ — ดูและตั้งได้เฉพาะ admin (Access.gs)
+    'place.setAccess': { fn: function (p, ctx)  { return placeSetAccess_(p, ctx); },             role: 'admin' },
     'lot.move':        { fn: function (p, ctx)  { return lotMove_(p, ctx); },                    role: 'staff' },
 
     'photo.upload':    { fn: function (p, ctx)  { return photoUpload_(p, ctx); },                role: 'staff' },

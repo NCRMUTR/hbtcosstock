@@ -431,6 +431,10 @@ table.data tbody tr.s-elim { box-shadow: inset 3px 0 0 var(--ink-3); opacity: .6
 .tag-warn { background: var(--warn-soft); color: var(--warn); }
 .tag-risk { background: var(--risk-soft); color: var(--risk); }
 .tag-mute { background: var(--card-sunk); color: var(--ink-3); }
+/* แม่กุญแจบนแผนผัง — admin เห็นคนเดียว */
+.tag-lock { display: inline-flex; align-items: center; gap: 3px; vertical-align: middle; }
+.tag-lock svg { width: 12px; height: 12px; }
+.field label svg { width: 14px; height: 14px; vertical-align: -2px; }
 .kind-chem  { background: var(--k-chem-soft);  color: var(--k-chem); }
 .kind-cons  { background: var(--k-cons-soft);  color: var(--k-cons); }
 .kind-equip { background: var(--k-equip-soft); color: var(--k-equip); }

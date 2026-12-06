@@ -151,6 +151,13 @@ function lotSetShelfState_(p, ctx) {
     var allIds = sheet.getRange(2, cId + 1, last - 1, 1).getValues();
     var wanted = {};
     ids.forEach(function (id) { wanted[id.toLowerCase()] = true; });
+    // ล็อตในที่ที่ผู้ใช้มองไม่เห็นต้องไม่ถูกแตะ แม้จะส่งรหัสมาถูก
+    var scope = accessScope_(ctx);
+    if (scope.hiddenCount) {
+      readTable_('LOTS').forEach(function (l) {
+        if (lotHidden_(scope, l)) delete wanted[String(l.LotID).trim().toLowerCase()];
+      });
+    }
 
     var now = new Date();
     var n   = 0;
@@ -183,6 +190,7 @@ function txnPost_(p, ctx) {
   return withLock_(function () {
     var lot = findLot_(lotId);
     if (!lot) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+    assertLotVisible_(accessScope_(ctx), lot, lotId);
 
     var row = postTxn_({
       lotId:      lot.LotID,
@@ -218,6 +226,8 @@ function txnCancel_(p, ctx) {
       }
     }
     if (!target) throw new AppError('ไม่พบรายการ ' + txnId, 'NOT_FOUND');
+    var tLot = findLot_(target.LotID);
+    if (tLot && lotHidden_(accessScope_(ctx), tLot)) throw new AppError('ไม่พบรายการ ' + txnId, 'NOT_FOUND');
     if (String(target.Status).toUpperCase() === 'CANCELLED') {
       throw new AppError('รายการนี้ถูกยกเลิกไปแล้ว', 'ALREADY_CANCELLED');
     }
@@ -266,7 +276,7 @@ function findLot_(lotIdOrLegacyCode) {
  * @param {Object} p { lotId? , materialId? , limit? }  ส่งอย่างใดอย่างหนึ่ง
  * @return {Object} { txns:[...], total:Number }  เรียงใหม่สุดขึ้นก่อน
  */
-function historyList_(p) {
+function historyList_(p, ctx) {
   var lotId      = String(p.lotId || '').trim();
   var materialId = String(p.materialId || '').trim();
   var limit      = Math.min(Math.max(parseInt(p.limit, 10) || 200, 1), 500);
@@ -274,13 +284,25 @@ function historyList_(p) {
   if (!lotId && !materialId) throw new AppError('กรุณาระบุล็อตหรือสารที่ต้องการดูประวัติ', 'NO_TARGET');
 
   // อ้างด้วย Code เดิมของระบบเก่าก็ได้ (ผู้ใช้อ่านจากขวด)
+  var scope = accessScope_(ctx);
+  var lots  = readTable_('LOTS');
   if (lotId) {
     var lot = findLot_(lotId);
     if (!lot) throw new AppError('ไม่พบล็อต ' + lotId, 'NOT_FOUND');
+    assertLotVisible_(scope, lot, lotId);
     lotId = lot.LotID;
+  } else {
+    assertMaterialVisible_(scope, materialId, lots);
+  }
+
+  // ประวัติของสารรวมทุกล็อต — ตัดล็อตที่อยู่ในที่ที่มองไม่เห็นออก
+  var hiddenLot = {};
+  if (scope.hiddenCount) {
+    lots.forEach(function (l) { if (lotHidden_(scope, l)) hiddenLot[String(l.LotID)] = true; });
   }
 
   var rows = readTable_('TRANSACTIONS').filter(function (t) {
+    if (hiddenLot[String(t.LotID)]) return false;
     return lotId ? String(t.LotID) === lotId : String(t.MaterialID) === materialId;
   });
 

@@ -30,9 +30,10 @@ function ROUTES_() {
     'login.password':    { fn: function (p)        { return authLoginPassword_(p); },                           role: null },
     'password.change':   { fn: function (p, ctx)   { return authChangePassword_(p, ctx); },                     role: 'viewer' },
     'logout.all':        { fn: function (p, ctx)   { return authLogoutAll_(p, ctx); },                          role: 'viewer' },
-    'me':                { fn: function (p, ctx)   { return { user: ctx, version: getVersion_() }; },           role: 'viewer' },
-    'version':           { fn: function ()         { return { version: getVersion_() }; },                      role: 'viewer' },
-    'snapshot':          { fn: function ()         { return getSnapshot_(); },                                  role: 'viewer' },
+    'me':                { fn: function (p, ctx)   { return { user: publicUser_(ctx), version: versionForCtx_(ctx) }; }, role: 'viewer' },
+    'version':           { fn: function (p, ctx)   { return { version: versionForCtx_(ctx) }; },                role: 'viewer' },
+    // ชุดเต็มอยู่ใน cache ร่วมกัน — ตัดเฉพาะที่ผู้ใช้คนนี้เห็นได้ก่อนส่งทุกครั้ง
+    'snapshot':          { fn: function (p, ctx)   { return snapshotFor_(getSnapshot_(), ctx); },               role: 'viewer' },
 
     // ── ผู้ใช้ (admin เท่านั้น) ─────────────────────────────────────────────
     'users.list':        { fn: function (p, ctx)   { return usersList_(); },              role: 'admin' },
@@ -51,10 +52,12 @@ function ROUTES_() {
 
     // ── คลัง (ส่วนที่หน้าจอจะมาใช้ใน Phase 2) ───────────────────────────────
     'lot.setShelfState': { fn: function (p, ctx)   { return lotSetShelfState_(p, ctx); }, role: 'staff' },
-    'history':         { fn: function (p)       { return historyList_(p); },                 role: 'viewer' },
+    'history':         { fn: function (p, ctx)  { return historyList_(p, ctx); },            role: 'viewer' },
 
     'place.save':      { fn: function (p, ctx)  { return placeSave_(p, ctx); },                  role: 'staff' },
     'place.delete':    { fn: function (p, ctx)  { return placeDelete_(p, ctx); },                role: 'staff' },
+    // กฎการมองเห็นที่เก็บ — ดูและตั้งได้เฉพาะ admin (Access.gs)
+    'place.setAccess': { fn: function (p, ctx)  { return placeSetAccess_(p, ctx); },             role: 'admin' },
     'lot.move':        { fn: function (p, ctx)  { return lotMove_(p, ctx); },                    role: 'staff' },
 
     'photo.upload':    { fn: function (p, ctx)  { return photoUpload_(p, ctx); },                role: 'staff' },

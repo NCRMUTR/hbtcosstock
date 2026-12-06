@@ -12,9 +12,9 @@
 
 ```
 docs/     หน้าเว็บ (ES modules ล้วน ไม่มีขั้นตอน build ไม่มี framework)
-gas/      โค้ดหลังบ้าน .gs ทั้ง 13 ไฟล์
+gas/      โค้ดหลังบ้าน .gs ทั้ง 14 ไฟล์
 dist/     ไฟล์รวมสำหรับวางใน Apps Script (สร้างด้วย npm run bundle — อย่าแก้มือ)
-tests/    ตัวจำลอง Apps Script บน Node + ชุดทดสอบ 538 ข้อ + ทดสอบหน้าเว็บจริง 167 ข้อ
+tests/    ตัวจำลอง Apps Script บน Node + ชุดทดสอบ 647 ข้อ + ทดสอบหน้าเว็บจริง 296 ข้อ
 data/     ไฟล์ต้นทางสำหรับนำเข้า + สเปกการแปลง
 ```
 
@@ -56,6 +56,18 @@ Apps Script ไม่รองรับ CORS preflight ดังนั้น **�
 เปลี่ยนสิทธิ์ / เปลี่ยนรหัสผ่าน / ปิดบัญชี ต้องบวก `SessionVer` เพื่อตัด session ที่ค้างอยู่ทุกเครื่อง
 บัญชีชนิด PASSWORD เป็น admin ไม่ได้ (`PASSWORD_MAX_ROLE`)
 
+### 2.5.1 ที่เก็บที่ล็อกไว้ (Access.gs)
+ลำดับสิทธิ์ admin > high_user > staff > viewer · high_user ทำได้เท่า staff ต่างกันแค่ "เห็น" ที่เก็บที่ล็อกไว้
+admin ตั้งกฎต่อที่เก็บ (คอลัมน์ `MinRole` ของ Places) กฎไหลลงข้างล่าง ที่ที่มองไม่เห็น **หายไปทั้งหมด**
+พร้อมล็อต สาร (ที่ทุกล็อตอยู่ในนั้น) รูป และประวัติ
+
+- **ห้ามส่ง `getSnapshot_()` ออกไปตรง ๆ** ต้องผ่าน `snapshotFor_(snap, ctx)` เสมอ (cache เป็นชุดเต็มของ admin)
+- คำสั่งใหม่ที่รับ PlaceID / LotID / MaterialID / PhotoID จากผู้ใช้ ต้องตรวจด้วย `accessScope_` แล้วตอบ
+  `NOT_FOUND` แบบเดียวกับของที่ไม่มีจริง ข้อความ error ห้ามมีชื่อหรือรหัสของสิ่งที่ซ่อนอยู่
+- ห้ามส่งคำว่า `high_user` หรือกฎ `MinRole` ไปให้ใครนอกจาก admin (`clientRole_` / `publicUser_`)
+- เลขเวอร์ชันที่ส่งให้หน้าเว็บผูกกับขอบเขตการมองเห็น (`versionFor_`) และข้อมูลในเครื่องผูกกับบัญชี (store.js)
+  ไม่งั้นคนที่ใช้เครื่องต่อกันจะเห็นข้อมูลของอีกคน
+
 ### 2.6 ความลับ
 ที่เก็บความลับคือ Script Properties เท่านั้น (`SESSION_SECRET`, `OAUTH_CLIENT_ID`, `ADMIN_PASSWORD`)
 **ห้ามเขียนรหัสผ่านจริงหรือ secret ลงไฟล์ใด ๆ ในโปรเจกต์** — repo นี้อาจเป็น Public
@@ -73,8 +85,8 @@ Apps Script ไม่รองรับ CORS preflight ดังนั้น **�
 ## 3. การทดสอบ
 
 ```bash
-npm test                 # หลังบ้าน 538 ข้อ บนตัวจำลอง Apps Script + ร่างปุ่มบนรูป (tests/zones.test.mjs)
-npm run e2e              # หน้าเว็บจริงด้วย Chromium 167 ข้อ (ต้องมี playwright)
+npm test                 # หลังบ้าน 647 ข้อ บนตัวจำลอง Apps Script + ร่างปุ่มบนรูป (tests/zones.test.mjs)
+npm run e2e              # หน้าเว็บจริงด้วย Chromium 296 ข้อ (ต้องมี playwright)
 npm run bundle           # รวม gas/*.gs → dist/Code.gs
 ```
 

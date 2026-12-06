@@ -11,6 +11,7 @@
 
 import { api, setSession, clearSession, getUser, hasSession } from './api.js';
 import { $, toast, esc, withBusy } from './ui.js';
+import { clearSnapshot } from './store.js';
 
 const CFG = window.APP_CONFIG;
 let onSignedIn = null;
@@ -211,10 +212,12 @@ export function showApp() {
 
 /* ── ออกจากระบบ ──────────────────────────────────────────────────────────── */
 
-export function signOut() {
+export async function signOut() {
   clearSession();
   if (window.google && google.accounts && google.accounts.id) {
     try { google.accounts.id.disableAutoSelect(); } catch { /* ไม่เป็นไร */ }
   }
+  // ข้อมูลในเครื่องตัดตามสิทธิ์ของคนนี้ — ไม่ทิ้งไว้ให้คนถัดไปบนเครื่องเดียวกัน
+  await clearSnapshot();
   location.reload();
 }

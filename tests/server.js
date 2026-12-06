@@ -40,7 +40,9 @@ call('users.add', { email: 'staff.a@rmutr.ac.th', name: 'สมชาย ใจ�
 call('users.add', { email: 'view.b@rmutr.ac.th', name: 'มาลี ดูงาน', role: 'viewer' }, A.session);
 call('users.add', { kind: 'PASSWORD', username: 'student01', password: 'LabTest2026x',
                     name: 'นักศึกษาช่วยงาน', role: 'staff' }, A.session);
+call('users.add', { email: 'high.c@rmutr.ac.th', name: 'ใจดี ไฮยูส', role: 'high_user' }, A.session);
 const S = call('login', { idToken: tokenFor('staff.a@rmutr.ac.th') });
+const HU = call('login', { idToken: tokenFor('high.c@rmutr.ac.th') });
 const V = call('login', { idToken: tokenFor('view.b@rmutr.ac.th') });
 
 // ── ข้อมูลตัวอย่างให้เหมือนใช้งานจริง ──────────────────────────────────────
@@ -134,6 +136,7 @@ fs.writeFileSync(path.join(__dirname, 'session.json'), JSON.stringify({
   admin: { session: A.session, user: A.user },
   staff: { session: S.session, user: S.user },
   viewer: { session: V.session, user: V.user },
+  high: { session: HU.session, user: HU.user },
   sampleLot: someLots[0].LotID,
   equipLot: equip.lotId,
   consLot: cons.lotId,

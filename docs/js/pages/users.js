@@ -13,7 +13,7 @@ import {
 } from '../ui.js';
 
 const CFG = window.APP_CONFIG;
-const ROLE_LABEL = { admin: 'ผู้ดูแลระบบ', staff: 'เจ้าหน้าที่', viewer: 'ดูอย่างเดียว' };
+const ROLE_LABEL = { admin: 'ผู้ดูแลระบบ', high_user: 'High User', staff: 'เจ้าหน้าที่', viewer: 'ดูอย่างเดียว' };
 
 let list = [];
 let addKind = 'GOOGLE';
@@ -70,9 +70,11 @@ export function render(root) {
 }
 
 function roleOptions(kind, selected) {
-  const roles = kind === 'PASSWORD' ? ['staff', 'viewer'] : ['staff', 'viewer', 'admin'];
+  // บัญชีรหัสผ่านสูงสุดได้แค่ staff เหมือนเดิม (high_user อยู่เหนือ staff)
+  const roles = kind === 'PASSWORD' ? ['staff', 'viewer'] : ['staff', 'high_user', 'viewer', 'admin'];
   const note  = {
     staff:  'เจ้าหน้าที่ — เพิ่ม เบิก แก้ไขข้อมูล',
+    high_user: 'High User — เท่าเจ้าหน้าที่ + เห็นที่เก็บที่ล็อกให้ High User',
     viewer: 'ดูอย่างเดียว — ค้นหาและดาวน์โหลด',
     admin:  'ผู้ดูแลระบบ — ทำได้ทุกอย่าง'
   };
@@ -153,7 +155,7 @@ function paint() {
   }
 
   const me = getUser();
-  const order = { admin: 0, staff: 1, viewer: 2 };
+  const order = { admin: 0, high_user: 1, staff: 2, viewer: 3 };
   const sorted = [...list].sort((a, b) =>
     (order[a.role] - order[b.role]) || String(a.name).localeCompare(String(b.name), 'th'));
 
