@@ -45,13 +45,32 @@ function activePhotosOf_(ownerType, ownerId) {
   });
 }
 
-function assertPhotoOwnerExists_(ownerType, ownerId) {
+/**
+ * เจ้าของรูปต้องมีอยู่จริง และผู้ใช้ต้องมองเห็น — ที่เก็บ/ล็อต/สารที่ถูกซ่อน ตอบเหมือนไม่มี
+ * @param {Object=} ctx  ไม่ส่ง = ไม่ตรวจการมองเห็น (ใช้ภายในระบบ)
+ */
+function assertPhotoOwnerExists_(ownerType, ownerId, ctx) {
   var map = { PLACE: ['PLACES', 'PlaceID'], MATERIAL: ['MATERIALS', 'MaterialID'], LOT: ['LOTS', 'LotID'] };
   var spec = map[ownerType];
   var hit = readTable_(spec[0]).filter(function (r) {
     return String(r[spec[1]]) === String(ownerId) && String(r.Status || 'ACTIVE').toUpperCase() !== 'DELETED';
   })[0];
-  if (!hit) throw new AppError('ไม่พบรายการที่จะแนบรูป: ' + ownerId, 'NOT_FOUND');
+  if (!hit || (ctx && photoOwnerHidden_(ctx, ownerType, ownerId))) {
+    throw new AppError('ไม่พบรายการที่จะแนบรูป: ' + ownerId, 'NOT_FOUND');
+  }
+}
+
+function photoOwnerHidden_(ctx, ownerType, ownerId) {
+  var scope = accessScope_(ctx);
+  if (!scope.hiddenCount) return false;
+  var id = String(ownerId);
+  if (ownerType === 'PLACE') return placeHidden_(scope, id);
+  var lots = readTable_('LOTS');
+  if (ownerType === 'LOT') {
+    return lots.some(function (l) { return String(l.LotID) === id && lotHidden_(scope, l); });
+  }
+  if (ownerType === 'MATERIAL') return !!hiddenMaterialIds_(scope, lots)[id];
+  return false;
 }
 
 /**
@@ -62,7 +81,7 @@ function photoUpload_(p, ctx) {
   var ownerType = String(p.ownerType || '').toUpperCase();
   var ownerId   = s_(p.ownerId, 20);
   if (PHOTO_OWNERS.indexOf(ownerType) === -1) throw new AppError('ชนิดเจ้าของรูปไม่ถูกต้อง', 'BAD_OWNER');
-  assertPhotoOwnerExists_(ownerType, ownerId);
+  assertPhotoOwnerExists_(ownerType, ownerId, ctx);
 
   var b64 = String(p.data || '').replace(/^data:[^;]*;base64,/, '').replace(/\s+/g, '');
   if (!b64) throw new AppError('ไม่พบข้อมูลรูป', 'NO_DATA');
@@ -125,7 +144,8 @@ function photoUpdate_(p, ctx) {
   return withLock_(function () {
     var all = readTable_('PHOTOS');
     var cur = all.filter(function (ph) { return String(ph.PhotoID) === id; })[0];
-    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED') {
+    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED' ||
+        photoOwnerHidden_(ctx, String(cur.OwnerType), String(cur.OwnerID))) {
       throw new AppError('ไม่พบรูป ' + id, 'NOT_FOUND');
     }
 
@@ -151,7 +171,8 @@ function photoDelete_(p, ctx) {
 
   return withLock_(function () {
     var cur = readTable_('PHOTOS').filter(function (ph) { return String(ph.PhotoID) === id; })[0];
-    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED') {
+    if (!cur || String(cur.Status || 'ACTIVE').toUpperCase() === 'DELETED' ||
+        photoOwnerHidden_(ctx, String(cur.OwnerType), String(cur.OwnerID))) {
       throw new AppError('ไม่พบรูป ' + id, 'NOT_FOUND');
     }
     updateRowById_('PHOTOS', 'PhotoID', id, { Status: 'DELETED' });

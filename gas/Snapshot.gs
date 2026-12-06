@@ -16,6 +16,9 @@
  *    เลขเปลี่ยน   → โหลด snapshot ใหม่ 1 ครั้ง
  *
  *  ทุกครั้งที่มีการเขียนข้อมูล withLock_() จะเพิ่มเลขเวอร์ชันและล้าง cache ให้เอง
+ *
+ *  snapshot ใน cache คือชุดเต็มที่ใช้ร่วมกันทุกคน ห้ามส่งออกไปตรง ๆ —
+ *  คำสั่ง snapshot ส่งผ่าน snapshotFor_ (Access.gs) ที่ตัดที่เก็บที่ผู้ใช้มองไม่เห็นออกก่อนเสมอ
  */
 
 /** คอลัมน์ที่ส่งไปหน้าเว็บ (ตัดคอลัมน์ที่ UI ไม่ใช้ออกเพื่อให้ payload เล็ก) */
@@ -27,7 +30,8 @@ var SNAP_FIELDS = {
               'ExpireDate', 'ShelfState', 'Status', 'LegacyCode',
               'ShelfStateBy', 'ShelfStateAt'],
 
-  places:    ['PlaceID', 'ParentID', 'Kind', 'Name', 'X', 'Y', 'W', 'H', 'Color', 'Sort', 'Notes'],
+  // MinRole ส่งถึงมือ admin เท่านั้น — snapshotFor_ ตัดคอลัมน์นี้ออกให้คนอื่นเสมอ
+  places:    ['PlaceID', 'ParentID', 'Kind', 'Name', 'X', 'Y', 'W', 'H', 'Color', 'Sort', 'Notes', 'MinRole'],
   photos:    ['PhotoID', 'OwnerType', 'OwnerID', 'DriveFileID', 'Width', 'Height', 'Caption', 'Sort']
 };
 

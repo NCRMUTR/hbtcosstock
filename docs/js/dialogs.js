@@ -11,6 +11,58 @@ import { photoImg, photoSrc, resizeImage, pickImages,
          hasCamera, looksHeic, HEIC_HELP } from './photo.js';
 import { canTxn, qtyAttrs, EQUIPMENT_NO_ISSUE } from './kinds.js';
 
+/* ── กฎการมองเห็นที่เก็บ (admin เท่านั้น — คนอื่นไม่ได้รับข้อมูลกฎเลย) ─────── */
+
+export const ACCESS_TH = {
+  '':        'ทุกคน (ไม่จำกัด)',
+  staff:     'เจ้าหน้าที่ขึ้นไป',
+  high_user: 'High User ขึ้นไป',
+  admin:     'เฉพาะผู้ดูแลระบบ'
+};
+// เลขน้อย = เข้มกว่า · viewer เท่ากับไม่จำกัด เพราะทุกคนที่ล็อกอินได้เป็น viewer ขึ้นไป
+const ACCESS_RANK = { admin: 0, high_user: 1, staff: 2, viewer: 3, '': 4 };
+// ค่าแปลกในชีตหลังบ้านถือว่าเฉพาะ admin — หน้าจอแสดงให้ตรงกัน
+const normAccess = v => {
+  const r = String(v || '').toLowerCase();
+  if (!r || r === 'viewer') return '';
+  return r in ACCESS_RANK ? r : 'admin';
+};
+
+/**
+ * กฎที่มีผลจริงกับที่เก็บนี้ = กฎที่เข้มที่สุดในเส้นทางจากห้องลงมา (เหมือนหลังบ้าน)
+ * @return {{ role:string, from:object|null }}  from = ที่เก็บที่เป็นต้นกฎ
+ */
+export function effectiveAccess(placeId) {
+  let best = { role: '', from: null };
+  for (let p = placeOf(placeId), guard = 0; p && guard < 10; p = placeOf(p.parentId), guard++) {
+    const r = normAccess(p.minRole || '');
+    if (ACCESS_RANK[r] < ACCESS_RANK[best.role]) best = { role: r, from: p };
+  }
+  return best;
+}
+
+/** ป้ายแม่กุญแจบนแผนผัง — คืนค่าว่างถ้าไม่ใช่ admin หรือไม่มีกฎ */
+export function accessTag(placeId) {
+  if (!getUser() || getUser().role !== 'admin') return '';
+  const a = effectiveAccess(placeId);
+  if (!a.role) return '';
+  const own = a.from && a.from.id === placeId;
+  return `<span class="tag tag-warn tag-lock" title="${own ? 'ตั้งไว้ที่นี่' : 'ตามที่ตั้งไว้ที่ ' + esc(a.from.name)}">${icon.lock} ${esc(ACCESS_TH[a.role])}</span>`;
+}
+
+function accessField(cur, parentId) {
+  const own = cur ? normAccess(cur.minRole || '') : '';
+  const up = parentId ? effectiveAccess(parentId) : { role: '' };
+  const inherit = up.role
+    ? `ตอนนี้ได้กฎ "${esc(ACCESS_TH[up.role])}" ต่อมาจาก ${esc(up.from.name)} อยู่แล้ว — ตั้งที่นี่ให้เข้มกว่าได้ ตั้งหลวมกว่าไม่มีผล`
+    : 'ตั้งแล้วมีผลกับที่เก็บและของทุกอย่างข้างในด้วย';
+  return `<div class="field"><label for="pl-access">${icon.lock} ใครเห็นที่เก็บนี้</label>
+    <select id="pl-access" name="minRole">${Object.keys(ACCESS_TH).map(k =>
+      `<option value="${k}"${k === own ? ' selected' : ''}>${esc(ACCESS_TH[k])}</option>`).join('')}</select>
+    <div class="hint">${inherit} · คนที่สิทธิ์ไม่ถึงจะไม่เห็นที่เก็บนี้ ของข้างใน และสารที่อยู่ที่นี่เลย
+      (ไม่ขึ้นว่าล็อก) · ผู้ใช้คนอื่นไม่เห็นตัวเลือกนี้</div></div>`;
+}
+
 const TITLES = {
   ISSUE:   'เบิกใช้',
   RETURN:  'คืนของ',
@@ -492,6 +544,7 @@ export function placeDialog(o) {
   const kinds = RANK.filter((k, i) => i >= minRank && i <= maxRank);
   const defKind = editing ? cur.kind : (o.kind && kinds.includes(o.kind) ? o.kind : (kinds[0] || 'BOX'));
   const color = editing ? cur.color : (o.color || '');
+  const admin = !!getUser() && getUser().role === 'admin';
 
   const m = openModal({
     title: editing ? 'แก้ไขที่เก็บ' : 'เพิ่มที่เก็บ' + (parent ? ' ใน ' + esc(parent.name) : ''),
@@ -512,6 +565,7 @@ export function placeDialog(o) {
       ${editing ? `<div class="field"><label>ย้ายไปไว้ใน</label>
         <select name="parentId">${placeOptions(parentId, { blank: '— ระดับบนสุด —', exclude: [cur.id, ...descendantIds(cur.id)] })}</select>
         <div class="hint">ย้ายไปที่อื่นแล้วปุ่มบนรูปเดิมจะถูกเอาออก ต้องวางใหม่</div></div>` : ''}
+      ${admin ? accessField(cur, parentId) : ''}
     </form>`,
     foot: `${editing ? `<button class="btn btn-ghost btn-danger-text" id="pl-del">${icon.trash} ลบที่เก็บนี้</button><span class="spacer"></span>` : ''}
            <button class="btn btn-ghost" data-close>ยกเลิก</button>
@@ -531,7 +585,14 @@ export function placeDialog(o) {
     const payload = { name: f.name, kind: f.kind, color: f.color, notes: f.notes };
     if (editing) { payload.placeId = cur.id; if (f.parentId !== parentId) payload.parentId = f.parentId; }
     else { payload.parentId = parentId; if (o.zone) payload.zone = o.zone; }
-    const r = await run($('#pl-ok', m.el), () => api.placeSave(payload), 'บันทึกแล้ว');
+    const before = editing ? normAccess(cur.minRole || '') : '';
+    const wantAccess = admin ? (f.minRole || '') : before;
+    const r = await run($('#pl-ok', m.el), async () => {
+      const saved = await api.placeSave(payload);
+      // กฎแยกเป็นคำสั่งของ admin โดยเฉพาะ (place.save ของ staff แตะกฎไม่ได้)
+      if (wantAccess !== before) await api.placeSetAccess(saved.placeId, wantAccess);
+      return saved;
+    }, 'บันทึกแล้ว');
     if (r.ok) { m.close(true); if (o.onDone) await o.onDone(r.value); }
   };
   $('#pl-ok', m.el).addEventListener('click', submit);

@@ -91,8 +91,8 @@ function buildRail(user) {
   const chpass = $('#btn-chpass');
   if (chpass) chpass.addEventListener('click', changePasswordDialog);
 
-  $('#role-line').textContent =
-    ({ admin: 'ผู้ดูแลระบบ', staff: 'เจ้าหน้าที่', viewer: 'ดูอย่างเดียว' })[user.role] || user.role;
+  // ผู้ใช้ที่ไม่ใช่ admin ไม่ได้รับรู้ระดับสิทธิ์ของตัวเอง (ตกลงกันไว้ — กันเดาว่ามีที่เก็บที่ล็อกไว้)
+  $('#role-line').textContent = user.role === 'admin' ? 'ผู้ดูแลระบบ' : '';
 
   $('#btn-signout').addEventListener('click', signOut);
 }

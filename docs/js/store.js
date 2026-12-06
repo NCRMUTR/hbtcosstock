@@ -3,7 +3,11 @@
 
    เปิดระบบครั้งถัดไป: ถามเซิร์ฟเวอร์แค่ "เลขเวอร์ชันข้อมูลตอนนี้เท่าไร"
    ถ้าเลขเท่าเดิม → ใช้ข้อมูลในเครื่องได้เลย ไม่ต้องโหลดอะไรทั้งนั้น
+
+   snapshot ของแต่ละคนไม่เท่ากัน (ที่เก็บที่ล็อกไว้ถูกตัดออกตามสิทธิ์) จึงผูกข้อมูลในเครื่อง
+   กับบัญชีที่โหลดมา — อีกคนล็อกอินบนเครื่องเดียวกันต้องโหลดชุดของตัวเองใหม่เสมอ
    ══════════════════════════════════════════════════════════════════════════ */
+import { getUser } from './api.js';
 
 const DB_NAME  = 'hbt-stock';
 const DB_VER   = 1;
@@ -11,6 +15,12 @@ const STORE    = 'kv';
 const SNAP_KEY = 'snapshot';
 
 let dbPromise = null;
+
+/** เจ้าของข้อมูลในเครื่อง — ว่าง = ยังไม่ได้ล็อกอิน (ไม่ใช้ข้อมูลในเครื่องเลย) */
+function ownerKey() {
+  const u = getUser();
+  return u ? (u.kind || 'GOOGLE') + ':' + (u.email || u.username || '') : '';
+}
 
 function openDb() {
   if (dbPromise) return dbPromise;
@@ -44,7 +54,10 @@ function tx(mode, fn) {
 export async function loadSnapshot() {
   try {
     const v = await tx('readonly', s => s.get(SNAP_KEY));
-    return v || null;
+    const me = ownerKey();
+    // ของคนอื่น หรือของรุ่นก่อนที่ยังไม่ได้ผูกเจ้าของ → ทิ้ง ให้โหลดชุดของตัวเองใหม่
+    if (!v || !me || v._owner !== me) return null;
+    return v;
   } catch {
     return null;
   }
@@ -52,7 +65,7 @@ export async function loadSnapshot() {
 
 export async function saveSnapshot(snap) {
   try {
-    await tx('readwrite', s => s.put(snap, SNAP_KEY));
+    await tx('readwrite', s => s.put(Object.assign({}, snap, { _owner: ownerKey() }), SNAP_KEY));
     return true;
   } catch {
     return false;   // เก็บไม่ได้ก็ยังใช้งานได้ เพียงต้องโหลดใหม่ทุกครั้งที่เปิด

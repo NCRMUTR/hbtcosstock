@@ -250,7 +250,7 @@ console.warn = () => {};
 // ─────────────────────────────────────────── โหลดไฟล์ .gs ทั้งหมด
 const GAS_DIR = path.join(__dirname, '..', 'gas');
 const ORDER = ['Config.gs', 'Data.gs', 'Auth.gs', 'Password.gs', 'Users.gs', 'Inventory.gs', 'Catalog.gs',
-               'Places.gs', 'Photos.gs', 'Snapshot.gs', 'Import.gs', 'Setup.gs', 'Api.gs'];
+               'Places.gs', 'Photos.gs', 'Snapshot.gs', 'Access.gs', 'Import.gs', 'Setup.gs', 'Api.gs'];
 let bundle = '';
 ORDER.forEach(f => { bundle += fs.readFileSync(path.join(GAS_DIR, f), 'utf8') + '\n;\n'; });
 (0, eval)(bundle);

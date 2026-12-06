@@ -166,6 +166,8 @@ function buildPlaces(snap) {
       zone: hasZone ? { x: Number(r[i('X')]), y: Number(r[i('Y')]), w: Number(w), h: Number(r[i('H')]) } : null,
       color: String(r[i('Color')] || ''), sort: Number(r[i('Sort')]) || 0,
       notes: String(r[i('Notes')] || ''),
+      // กฎการมองเห็น — มีเฉพาะใน snapshot ของ admin (คนอื่นไม่ได้รับคอลัมน์นี้เลย)
+      minRole: i('MinRole') === -1 ? '' : String(r[i('MinRole')] || ''),
       children: [], direct: 0, deep: 0, pathText: '', depth: 0
     });
   }

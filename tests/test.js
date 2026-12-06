@@ -129,7 +129,7 @@ const parts = A.split('.');
 bad('users.list', {}, parts[0] + '.ลายเซ็นผิด', null, 'ลายเซ็น session ไม่ถูกต้อง');
 
 good('ping');
-ok(typeof good('version', {}, A).version === 'number', 'version คืนเลขเวอร์ชัน');
+ok(/^\d+\.[\w-]{12}$/.test(good('version', {}, A).version), 'version คืนเลขเวอร์ชัน + รหัสขอบเขตการมองเห็น');
 
 // ═══════════════════════════════════════════════════════════════════════════
 section('จัดการผู้ใช้');
@@ -1162,6 +1162,167 @@ section('คำศัพท์หน้าจอเป็นของสาข�
 
   // ห้ามเปลี่ยนชื่อฟิลด์ใน SCHEMA — ชีตจริงอ้างชื่อเหล่านี้
   ok(SCHEMA.MATERIALS.indexOf('INCIName') === 1, 'ชื่อฟิลด์ INCIName ใน SCHEMA ยังเหมือนเดิม');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+section('สิทธิ์ high_user และที่เก็บที่ล็อกไว้ (Access.gs)');
+{
+  fresh();
+  const Ax = sessionOf(ADMIN);
+  good('users.add', { email: 'st@rmutr.ac.th', name: 'สตาฟ', role: 'staff' }, Ax);
+  good('users.add', { email: 'hi@rmutr.ac.th', name: 'ไฮยูสเซอร์', role: 'high_user' }, Ax);
+  good('users.add', { email: 'vw@rmutr.ac.th', name: 'วิวเวอร์', role: 'viewer' }, Ax);
+  bad('users.add', { kind: 'PASSWORD', username: 'hiuser01', password: 'LabTest2026x', name: 'x', role: 'high_user' },
+      Ax, 'ROLE_TOO_HIGH', 'บัญชีรหัสผ่านเป็น high_user ไม่ได้ (เพดานเดิม staff)');
+  eq(good('users.list', {}, Ax).users.filter(u => u.email === 'hi@rmutr.ac.th')[0].role, 'high_user',
+     'admin เห็นระดับ high_user ในรายชื่อผู้ใช้');
+
+  const hiLogin = loginAs('hi@rmutr.ac.th');
+  eq(hiLogin.data.user.role, 'staff', 'high_user ล็อกอินแล้วหน้าเว็บได้ role = staff (ไม่รู้ระดับตัวเอง)');
+  const Sx = sessionOf('st@rmutr.ac.th'), Hx = hiLogin.data.session, Vx = sessionOf('vw@rmutr.ac.th');
+  eq(good('me', {}, Hx).user.role, 'staff', 'คำสั่ง me ก็ไม่บอกว่าเป็น high_user');
+  ok(JSON.stringify(good('me', {}, Hx)).indexOf('high_user') === -1, 'ไม่มีคำว่า high_user หลุดไปถึงเจ้าตัว');
+  bad('users.list', {}, Hx, 'FORBIDDEN', 'high_user ไม่ได้สิทธิ์ admin เพิ่ม');
+  good('settings.add', { type: 'Supplier', value: 'ร้านที่ไฮยูสเซอร์เพิ่ม' }, Hx);   // ทำงานแบบ staff ได้ครบ
+
+  // ── แผนผัง ──────────────────────────────────────────────────────────────
+  const R1  = good('place.save', { name: 'ห้องเปิด', kind: 'ROOM' }, Ax).placeId;
+  const R2  = good('place.save', { name: 'ห้องสารควบคุม', kind: 'ROOM' }, Ax).placeId;
+  const C1  = good('place.save', { name: 'ตู้ผู้บริหาร', kind: 'CABINET', parentId: R1 }, Ax).placeId;
+  const C2  = good('place.save', { name: 'ตู้ในห้องควบคุม', kind: 'CABINET', parentId: R2 }, Ax).placeId;
+  const SH2 = good('place.save', { name: 'ชั้นล่าง', kind: 'SHELF', parentId: C2 }, Ax).placeId;
+  const C3  = good('place.save', { name: 'ตู้ทั่วไป', kind: 'CABINET', parentId: R1 }, Ax).placeId;
+
+  const mat = (inci) => good('material.save', { inci, unit: 'g' }, Ax).materialId;
+  const M1 = mat('Secret Acid'), M2 = mat('Shared Salt'), M3 = mat('No Lot Yet'), M4 = mat('Open Sugar');
+  const L1 = good('lot.save', { materialId: M1, qty: 10, placeId: SH2, legacyCode: '#SEC/1' }, Ax).lotId;
+  const L2a = good('lot.save', { materialId: M2, qty: 20, placeId: C3 }, Ax).lotId;
+  const L2b = good('lot.save', { materialId: M2, qty: 30, placeId: C1 }, Ax).lotId;
+  const L4 = good('lot.save', { materialId: M4, qty: 40, placeId: R1 }, Ax).lotId;
+  const L2bTxn = good('txn.post', { lotId: L2b, type: 'ISSUE', qty: 1 }, Ax).txnId;
+
+  // ยังไม่มีกฎ = ทุกคนเห็นเหมือนเดิม
+  eq(good('snapshot', {}, Vx).places.rows.length, 6, 'ไม่มีกฎ: viewer เห็นที่เก็บครบเหมือนเดิม');
+
+  // ── ตั้งกฎ ───────────────────────────────────────────────────────────────
+  bad('place.setAccess', { placeId: R2, minRole: 'high_user' }, Sx, 'FORBIDDEN', 'staff ตั้งกฎไม่ได้');
+  bad('place.setAccess', { placeId: R2, minRole: 'high_user' }, Hx, 'FORBIDDEN', 'high_user ตั้งกฎไม่ได้');
+  bad('place.setAccess', { placeId: R2, minRole: 'boss' }, Ax, 'BAD_ROLE', 'ระดับที่ไม่รู้จักถูกปฏิเสธ');
+  bad('place.setAccess', { placeId: 'PL-99999', minRole: 'admin' }, Ax, 'NOT_FOUND', 'ที่เก็บที่ไม่มีจริง');
+  const vStaff0 = good('version', {}, Sx).version;
+  ok(good('place.setAccess', { placeId: R2, minRole: 'high_user' }, Ax).changed, 'admin ล็อกห้องให้เห็นเฉพาะ high_user ขึ้นไป');
+  good('place.setAccess', { placeId: C1, minRole: 'admin' }, Ax);
+  eq(good('place.setAccess', { placeId: C1, minRole: 'admin' }, Ax).changed, false, 'ตั้งค่าเดิมซ้ำไม่นับว่าเปลี่ยน');
+  ok(good('version', {}, Sx).version !== vStaff0, 'ตั้งกฎแล้วเลขเวอร์ชันเปลี่ยน (หน้าเว็บโหลดใหม่)');
+
+  const logs = readTable_('AUDIT').filter(r => r.Action === 'PLACE_ACCESS');
+  eq(logs.length, 2, 'บันทึก PLACE_ACCESS ลง AuditLog ทุกครั้งที่กฎเปลี่ยนจริง');
+  ok(logs[0].Actor === ADMIN && /"to":"high_user"/.test(logs[0].Detail) && /"from":"ทุกคน"/.test(logs[0].Detail),
+     'AuditLog บอกผู้ตั้ง ค่าเดิม และค่าใหม่', logs[0].Detail);
+
+  // ── snapshot ของแต่ละระดับ ───────────────────────────────────────────────
+  const ids = (snap, t, key) => snap[t].rows.map(r => String(r[snap[t].fields.indexOf(key)]));
+  const sS = good('snapshot', {}, Sx), sH = good('snapshot', {}, Hx), sA = good('snapshot', {}, Ax), sV = good('snapshot', {}, Vx);
+
+  eq(ids(sS, 'places', 'PlaceID').sort(), [R1, C3].sort(), 'staff: ห้องที่ล็อกและทุกอย่างข้างในหายไปทั้งหมด (สืบทอดลงล่าง)');
+  eq(ids(sV, 'places', 'PlaceID').sort(), [R1, C3].sort(), 'viewer: เห็นเท่า staff');
+  eq(ids(sH, 'places', 'PlaceID').sort(), [R1, R2, C2, SH2, C3].sort(), 'high_user: เห็นห้องที่ล็อกให้ high_user แต่ไม่เห็นตู้ที่ล็อกเฉพาะ admin');
+  eq(ids(sA, 'places', 'PlaceID').length, 6, 'admin เห็นทุกที่');
+
+  ok(sS.places.fields.indexOf('MinRole') === -1 && sH.places.fields.indexOf('MinRole') === -1,
+     'คนที่ไม่ใช่ admin ไม่ได้รับคอลัมน์กฎเลย');
+  const aMin = sA.places.fields.indexOf('MinRole');
+  ok(aMin !== -1 && sA.places.rows.filter(r => r[0] === R2)[0][aMin] === 'high_user', 'admin เห็นกฎของแต่ละที่');
+  ok(JSON.stringify(sH).indexOf('high_user') === -1, 'snapshot ของ high_user ไม่มีคำว่า high_user');
+
+  eq(ids(sS, 'lots', 'LotID').sort(), [L2a, L4].sort(), 'staff: เห็นเฉพาะล็อตในที่ที่เห็น');
+  eq(ids(sH, 'lots', 'LotID').sort(), [L1, L2a, L4].sort(), 'high_user: เห็นล็อตในห้องควบคุม แต่ไม่เห็นในตู้ admin');
+  eq(ids(sS, 'materials', 'MaterialID').sort(), [M2, M3, M4].sort(),
+     'staff: สารที่ทุกล็อตอยู่ในที่ล็อกหายไป · สารที่มีล็อตที่อื่นด้วยยังเห็น · สารที่ยังไม่มีล็อตเห็น');
+  ok(sS.balances[L2b] === undefined && sS.balances[L1] === undefined && sS.balances[L2a] === 20,
+     'staff: ยอดคงเหลือ (ยอดรวม) ไม่นับล็อตที่มองไม่เห็น');
+  eq(sS.counts.lots, 2, 'จำนวนล็อตใน counts ตรงกับที่เห็น');
+  ok(sS.counts.transactions === undefined && sA.counts.transactions > 0, 'จำนวนรายการทั้งระบบส่งให้ admin เท่านั้น');
+  ok(JSON.stringify(sS).indexOf('ห้องสารควบคุม') === -1 && JSON.stringify(sS).indexOf('Secret Acid') === -1,
+     'ชื่อห้องที่ล็อกและชื่อสารข้างในไม่มีหลุดใน snapshot ของ staff');
+
+  const vS = good('version', {}, Sx).version, vH = good('version', {}, Hx).version, vV = good('version', {}, Vx).version;
+  ok(vS !== vH && vH !== good('version', {}, Ax).version, 'เลขเวอร์ชันต่างกันตามขอบเขตที่เห็น (cache ในเครื่องใช้ข้ามคนไม่ได้)');
+  eq(vS, vV, 'คนที่เห็นเท่ากันได้เลขเดียวกัน');
+  eq(sS.version, vS, 'เลขใน snapshot ตรงกับคำสั่ง version');
+
+  // ── หลังบ้านปฏิเสธคำสั่งที่อ้างถึงของที่มองไม่เห็น เหมือนไม่มีอยู่จริง ──────
+  bad('txn.post', { lotId: L1, type: 'ISSUE', qty: 1 }, Sx, 'NOT_FOUND', 'staff เบิกจากล็อตที่ซ่อนไม่ได้');
+  bad('txn.post', { lotId: '#SEC/1', type: 'ISSUE', qty: 1 }, Sx, 'NOT_FOUND', 'อ้างด้วยรหัสเดิมบนขวดก็ไม่ได้');
+  good('txn.post', { lotId: L1, type: 'ISSUE', qty: 1 }, Hx);
+  bad('txn.post', { lotId: L2b, type: 'ISSUE', qty: 1 }, Hx, 'NOT_FOUND', 'high_user เบิกจากตู้ admin ไม่ได้');
+  bad('txn.cancel', { txnId: L2bTxn }, Sx, 'NOT_FOUND', 'ยกเลิกรายการของล็อตที่ซ่อนไม่ได้');
+  bad('history', { lotId: L1 }, Sx, 'NOT_FOUND', 'ดูประวัติล็อตที่ซ่อนไม่ได้');
+  bad('history', { materialId: M1 }, Vx, 'NOT_FOUND', 'ดูประวัติสารที่ซ่อนทั้งตัวไม่ได้');
+  const hist = good('history', { materialId: M2 }, Sx);
+  ok(hist.txns.every(t => t.lotId === L2a) && hist.total === 1, 'ประวัติของสารไม่รวมล็อตที่ซ่อน', JSON.stringify(hist.txns.map(t => t.lotId)));
+  eq(good('history', { materialId: M2 }, Ax).total, 3, 'admin เห็นประวัติครบ');
+  bad('lot.setShelfState', { lotIds: [L1], state: 'Eliminate' }, Sx, 'NOT_FOUND', 'เปลี่ยนสถานะบนชั้นของล็อตที่ซ่อนไม่ได้');
+  bad('lot.move', { lotIds: [L4], toPlaceId: SH2 }, Sx, 'NOT_FOUND', 'ย้ายของเข้าที่ที่ซ่อนไม่ได้');
+  bad('lot.move', { lotIds: [L1], toPlaceId: C3 }, Sx, 'NOTHING', 'ย้ายล็อตที่ซ่อนออกมาไม่ได้');
+  eq(String(readTable_('LOTS').filter(l => l.LotID === L1)[0].PlaceID), SH2, 'ล็อตที่ซ่อนยังอยู่ที่เดิม');
+  bad('lot.save', { materialId: M4, qty: 1, placeId: SH2 }, Sx, 'NO_PLACE', 'รับเข้าในที่ที่ซ่อนไม่ได้');
+  bad('lot.save', { materialId: M1, qty: 1, placeId: C3 }, Sx, 'NOT_FOUND', 'รับเข้าล็อตใหม่ของสารที่ซ่อนไม่ได้');
+  bad('lot.save', { lotId: L1, notes: 'x' }, Sx, 'NOT_FOUND', 'แก้ไขล็อตที่ซ่อนไม่ได้');
+  const dupCode = bad('lot.save', { materialId: M4, qty: 1, placeId: C3, legacyCode: '#SEC/1' }, Sx, 'DUPLICATE_CODE');
+  ok(dupCode.error.message.indexOf(L1) === -1, 'รหัสขวดชนกับล็อตที่ซ่อน: ไม่บอกรหัสล็อตนั้น', dupCode.error.message);
+  bad('material.save', { materialId: M1, notes: 'x' }, Sx, 'NOT_FOUND', 'แก้ไขสารที่ซ่อนไม่ได้');
+  const dupMat = bad('material.save', { inci: 'Secret Acid', unit: 'g' }, Sx, 'DUPLICATE_MATERIAL');
+  ok(!dupMat.error.data && dupMat.error.message.indexOf('Secret') === -1, 'ชื่อชนกับสารที่ซ่อน: ไม่บอกชื่อหรือรหัส', JSON.stringify(dupMat.error));
+  bad('place.save', { placeId: R2, name: 'เปลี่ยนชื่อ' }, Sx, 'NOT_FOUND', 'แก้ไขห้องที่ซ่อนไม่ได้');
+  bad('place.save', { name: 'ชั้นแอบ', kind: 'SHELF', parentId: C2 }, Sx, 'NOT_FOUND', 'เพิ่มที่เก็บข้างในที่ซ่อนไม่ได้');
+  bad('place.save', { placeId: C3, parentId: R2 }, Sx, 'NOT_FOUND', 'ย้ายที่เก็บเข้าไปในห้องที่ซ่อนไม่ได้');
+  const dupPl = bad('place.save', { name: 'ตู้ผู้บริหาร', kind: 'CABINET', parentId: R1 }, Sx, 'DUPLICATE_PLACE');
+  ok(dupPl.error.message.indexOf('อยู่แล้ว') === -1, 'ชื่อชนกับที่เก็บที่ซ่อน: ไม่บอกว่ามีอยู่แล้ว', dupPl.error.message);
+  bad('place.delete', { placeId: SH2 }, Sx, 'NOT_FOUND', 'ลบที่เก็บที่ซ่อนไม่ได้');
+  const delR1 = bad('place.delete', { placeId: R1 }, Sx, 'NOT_EMPTY');
+  ok(delR1.error.message.indexOf('ตู้ผู้บริหาร') === -1, 'ลบห้องที่มีตู้ซ่อนอยู่: ข้อความไม่บอกชื่อตู้ที่ซ่อน', delR1.error.message);
+
+  const JPG = Buffer.from('ffd8ffe000104a46494600010100000100010000ffdb004300ffc00011080001000101011100ffc40014000100000000000000000000000000000009ffda0008010100003f00d2cf20', 'hex').toString('base64');
+  bad('photo.upload', { ownerType: 'PLACE', ownerId: R2, data: JPG }, Sx, 'NOT_FOUND', 'แนบรูปให้ห้องที่ซ่อนไม่ได้');
+  bad('photo.upload', { ownerType: 'LOT', ownerId: L1, data: JPG }, Sx, 'NOT_FOUND', 'แนบรูปให้ล็อตที่ซ่อนไม่ได้');
+  bad('photo.upload', { ownerType: 'MATERIAL', ownerId: M1, data: JPG }, Sx, 'NOT_FOUND', 'แนบรูปให้สารที่ซ่อนไม่ได้');
+  const ph = good('photo.upload', { ownerType: 'PLACE', ownerId: R2, data: JPG, width: 1, height: 1 }, Hx).photoId;
+  ok(good('snapshot', {}, Hx).photos.rows.some(r => r[0] === ph), 'high_user เห็นรูปของห้องที่ตัวเองเข้าถึงได้');
+  ok(!good('snapshot', {}, Sx).photos.rows.some(r => r[0] === ph), 'staff ไม่เห็นรูปของห้องที่ซ่อน');
+  bad('photo.update', { photoId: ph, caption: 'x' }, Sx, 'NOT_FOUND', 'แก้รูปของห้องที่ซ่อนไม่ได้');
+  bad('photo.delete', { photoId: ph }, Sx, 'NOT_FOUND', 'ลบรูปของห้องที่ซ่อนไม่ได้');
+
+  // high_user แก้ไขห้องที่เห็นได้ แต่กฎต้องอยู่ครบ (place.save ไม่แตะคอลัมน์กฎ)
+  good('place.save', { placeId: R2, name: 'ห้องสารควบคุม (ใหม่)', notes: 'x', minRole: '' }, Hx);
+  eq(String(readTable_('PLACES').filter(p => p.PlaceID === R2)[0].MinRole), 'high_user', 'แก้ไขที่เก็บแล้วกฎยังอยู่ (ส่ง minRole มากับ place.save ก็ไม่มีผล)');
+
+  // ตัวเลือกห้องแบบพิมพ์เองที่ชื่อตรงกับห้องที่ซ่อน ไม่ขึ้นให้ staff เห็น
+  good('settings.add', { type: 'Room', value: 'ห้องสารควบคุม (ใหม่)' }, Ax);
+  ok(good('snapshot', {}, Sx).settings.Room.indexOf('ห้องสารควบคุม (ใหม่)') === -1, 'ชื่อห้องที่ซ่อนไม่อยู่ในตัวเลือกห้องของ staff');
+  ok(good('snapshot', {}, Hx).settings.Room.indexOf('ห้องสารควบคุม (ใหม่)') !== -1, 'high_user ยังเห็นตัวเลือกนั้น');
+
+  // ชั้นข้างในตั้งเข้มกว่าได้ · ตั้งหลวมกว่าห้องที่ล็อกไม่มีผล
+  good('place.setAccess', { placeId: SH2, minRole: 'viewer' }, Ax);
+  ok(!good('snapshot', {}, Sx).places.rows.some(r => r[0] === SH2), 'ชั้นที่ตั้งหลวมกว่าห้องยังซ่อนตามห้อง');
+  good('place.setAccess', { placeId: C3, minRole: 'staff' }, Ax);
+  ok(!good('snapshot', {}, Vx).places.rows.some(r => r[0] === C3) && good('snapshot', {}, Sx).places.rows.some(r => r[0] === C3),
+     'ตู้ที่ตั้ง staff: viewer ไม่เห็น staff เห็น');
+  ok(good('snapshot', {}, Vx).balances[L2a] === undefined, 'viewer ไม่เห็นยอดของล็อตในตู้นั้น');
+
+  // ค่าแปลกที่พิมพ์มือลงชีต → ถือว่า admin
+  updateRowById_('PLACES', 'PlaceID', C3, { MinRole: 'manager' }); bumpVersion_();
+  ok(!good('snapshot', {}, Hx).places.rows.some(r => r[0] === C3), 'ค่ากฎที่ไม่รู้จักในชีตถือว่าเฉพาะ admin');
+
+  // ยกเลิกกฎ → กลับมาเห็น
+  good('place.setAccess', { placeId: R2, minRole: '' }, Ax);
+  good('place.setAccess', { placeId: SH2, minRole: '' }, Ax);
+  ok(good('snapshot', {}, Sx).places.rows.some(r => r[0] === SH2), 'ยกเลิกกฎแล้วทุกคนเห็นอีกครั้ง');
+  good('txn.post', { lotId: L1, type: 'ISSUE', qty: 1 }, Sx);
+
+  // เปลี่ยนระดับผู้ใช้ → ตัด session เดิม เหมือนเปลี่ยนสิทธิ์อื่น
+  good('users.update', { email: 'hi@rmutr.ac.th', role: 'staff' }, Ax);
+  bad('me', {}, Hx, 'SESSION_STALE', 'ลด high_user เป็น staff แล้ว session เดิมใช้ไม่ได้');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
