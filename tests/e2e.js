@@ -1604,7 +1604,9 @@ const firstBalance = page =>
     ok(await ad.$eval('#pl-access', s => s.value) === 'high_user', 'หน้าต่างแก้ไขแสดงกฎที่ตั้งไว้');
     await ad.selectOption('#pl-access', '');
     await ad.click('#pl-ok');
-    await ad.waitForSelector('.toast.is-ok', { timeout: 20000 });
+    // รอหน้าต่างปิด ไม่ใช่รอ toast — toast "บันทึกแล้ว" จากการตั้งกฎรอบแรกอาจยังค้างอยู่
+    // (แท็บ admin อยู่เบื้องหลังระหว่างทดสอบ staff/high_user ตัวจับเวลาจึงถูกหน่วง) ทำให้อ่านหลังบ้านก่อนบันทึกเสร็จ
+    await ad.waitForSelector('#pl-access', { state: 'hidden', timeout: 20000 });
     ok(!(await placesApi()).find(p => p.PlaceID === cab2.PlaceID).MinRole, 'ยกเลิกกฎแล้ว');
     ok((await apiCall('snapshot', {}, SESS.staff.session)).lots.rows.length === adminLotsBefore, 'staff เห็นล็อตครบอีกครั้ง');
 
